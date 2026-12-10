@@ -1,6 +1,5 @@
-use std::{fmt, marker, sync::Arc};
+use std::{fmt, marker, pin::Pin, sync::Arc};
 
-use async_trait::async_trait;
 use tokio::{
     sync::{RwLock, RwLockReadGuard, RwLockWriteGuard, oneshot},
     time::{self, Duration, Instant, timeout},
@@ -54,9 +53,11 @@ where
     }
 }
 
-#[async_trait]
 pub(crate) trait AnyCall<State>: fmt::Debug + Send {
-    async fn run(self: Box<Self>, state_handle: Arc<RwLock<State>>);
+    fn run(
+        self: Box<Self>,
+        state_handle: Arc<RwLock<State>>,
+    ) -> Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
 
     fn span(&self) -> Span;
 }
@@ -191,36 +192,40 @@ where
     }
 }
 
-#[async_trait]
 impl<State, Req> AnyCall<State> for Const<State, Req>
 where
-    Req: fmt::Debug + Send,
-    State: Service<Req> + Send + Sync,
+    Req: fmt::Debug + Send + 'static,
+    State: Service<Req> + Send + Sync + 'static,
     <State as Service<Req>>::Output: Send,
 {
-    async fn run(self: Box<Self>, state_handle: Arc<RwLock<State>>) {
-        let (state, lock_time, exec_timeout) = match acquire_guard_within_timeout(
-            acquire_state_read(&state_handle, self.inner.timeout.state_timeout()),
-            self.inner.timeout,
-        )
-        .await
-        {
-            Ok(acquired) => acquired,
-            Err(e) => {
-                respond_to_call(self.inner.rsp_tx, Err(e));
-                return;
-            }
-        };
+    fn run(
+        self: Box<Self>,
+        state_handle: Arc<RwLock<State>>,
+    ) -> Pin<Box<dyn Future<Output = ()> + Send + 'static>> {
+        Box::pin(async move {
+            let (state, lock_time, exec_timeout) = match acquire_guard_within_timeout(
+                acquire_state_read(&state_handle, self.inner.timeout.state_timeout()),
+                self.inner.timeout,
+            )
+            .await
+            {
+                Ok(acquired) => acquired,
+                Err(e) => {
+                    respond_to_call(self.inner.rsp_tx, Err(e));
+                    return;
+                }
+            };
 
-        let span = self.span();
-        let result = await_call_with_timeout(
-            state.call(self.inner.input).instrument(span),
-            lock_time,
-            exec_timeout,
-        )
-        .await;
+            let span = self.span();
+            let result = await_call_with_timeout(
+                state.call(self.inner.input).instrument(span),
+                lock_time,
+                exec_timeout,
+            )
+            .await;
 
-        respond_to_call(self.inner.rsp_tx, result);
+            respond_to_call(self.inner.rsp_tx, result);
+        })
     }
 
     fn span(&self) -> tracing::Span {
@@ -259,36 +264,40 @@ where
     }
 }
 
-#[async_trait]
 impl<State, Input> AnyCall<State> for Mut<State, Input>
 where
-    Input: fmt::Debug + Send,
-    State: ServiceMut<Input> + Send + Sync,
+    Input: fmt::Debug + Send + 'static,
+    State: ServiceMut<Input> + Send + Sync + 'static,
     <State as ServiceMut<Input>>::Output: Send,
 {
-    async fn run(self: Box<Self>, state_handle: Arc<RwLock<State>>) {
-        let (mut state, lock_time, exec_timeout) = match acquire_guard_within_timeout(
-            acquire_state_write(&state_handle, self.inner.timeout.state_timeout()),
-            self.inner.timeout,
-        )
-        .await
-        {
-            Ok(acquired) => acquired,
-            Err(e) => {
-                respond_to_call(self.inner.rsp_tx, Err(e));
-                return;
-            }
-        };
+    fn run(
+        self: Box<Self>,
+        state_handle: Arc<RwLock<State>>,
+    ) -> Pin<Box<dyn Future<Output = ()> + Send + 'static>> {
+        Box::pin(async move {
+            let (mut state, lock_time, exec_timeout) = match acquire_guard_within_timeout(
+                acquire_state_write(&state_handle, self.inner.timeout.state_timeout()),
+                self.inner.timeout,
+            )
+            .await
+            {
+                Ok(acquired) => acquired,
+                Err(e) => {
+                    respond_to_call(self.inner.rsp_tx, Err(e));
+                    return;
+                }
+            };
 
-        let span = self.span();
-        let result = await_call_with_timeout(
-            state.call(self.inner.input).instrument(span),
-            lock_time,
-            exec_timeout,
-        )
-        .await;
+            let span = self.span();
+            let result = await_call_with_timeout(
+                state.call(self.inner.input).instrument(span),
+                lock_time,
+                exec_timeout,
+            )
+            .await;
 
-        respond_to_call(self.inner.rsp_tx, result);
+            respond_to_call(self.inner.rsp_tx, result);
+        })
     }
 
     fn span(&self) -> Span {

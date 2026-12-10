@@ -196,7 +196,6 @@ pub struct MockState {
     count: Arc<AtomicUsize>,
 }
 
-#[async_trait::async_trait]
 impl RouterBase for MockState {
     type Notif = ();
     type Event = ();
@@ -214,7 +213,6 @@ impl RouterMeta for () {
     type RouterState = MockState;
 }
 
-#[async_trait::async_trait]
 impl RouterPriv for MockState {
     type InternalEvent = usize;
     type Meta = ();
@@ -237,7 +235,6 @@ struct SomethingArgs {
     second_wait: oneshot::Sender<()>,
 }
 
-#[async_trait::async_trait]
 impl Service<SomethingArgs> for MockState {
     type Output = usize;
 

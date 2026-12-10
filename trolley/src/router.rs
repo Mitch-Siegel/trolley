@@ -1,6 +1,5 @@
 use std::{any, fmt};
 
-use async_trait::async_trait;
 use tokio::sync::mpsc;
 
 use crate::events;
@@ -13,16 +12,18 @@ pub use context::Ctx;
 pub use handle::Handle;
 
 mod private {
-    use async_trait::async_trait;
     use std::{any, fmt};
 
     use crate::{RouterBase, router};
 
-    #[async_trait]
     pub trait RouterPriv: RouterBase + Sized {
         type InternalEvent: Send + fmt::Debug;
         type Meta: RouterMeta<RouterState = Self>;
 
+        #[expect(
+            async_fn_in_trait,
+            reason = "don't care about code generic over this trait, and trolley doesn't require this future to be Send (or anything else)"
+        )]
         async fn new(meta: Self::Meta, ctx: router::Ctx<Self>) -> Self;
 
         #[allow(unused)]
@@ -38,7 +39,6 @@ mod private {
 
 pub use private::{RouterMeta, RouterPriv};
 
-#[async_trait]
 pub trait RouterBase: Send + Sync + 'static {
     type Event: Send + fmt::Debug;
 
@@ -50,10 +50,13 @@ pub trait RouterBase: Send + Sync + 'static {
         unimplemented!("{}", any::type_name::<Self>());
     }
 
-    async fn shutdown(self) -> Self::ShutdownResult;
+    fn shutdown(self) -> impl Future<Output = Self::ShutdownResult> + Send;
 }
-#[async_trait]
 pub trait Router: RouterBase + RouterPriv {
+    #[expect(
+        async_fn_in_trait,
+        reason = "don't care about code generic over this trait, and trolley doesn't require this future to be Send (or anything else)"
+    )]
     #[tracing::instrument(level = "debug", skip(n_concurrent, meta_args))]
     async fn spawn_from_meta(
         meta_args: impl Into<Self::Meta> + fmt::Debug + Send,

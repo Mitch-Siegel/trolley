@@ -72,7 +72,6 @@ fn generate_method(
         };
 
         let service_trait_impl = quote! {
-            #[async_trait::async_trait]
             impl #impl_generics ::trolley::#implemented_trait<#struct_name #ty_generics> for #self_ty #maybe_where_clause {
                 type Output = #return_type;
 

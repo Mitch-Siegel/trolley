@@ -1,6 +1,6 @@
 use trolley::{Router, RouterBase, RouterPriv, router::Ctx};
 
-use std::sync::Arc;
+use std::{future, sync::Arc};
 use tokio::{
     sync::RwLock,
     task::JoinSet,
@@ -82,13 +82,12 @@ pub enum CalculatorNotif {
     BatteryRemoved,
 }
 
-#[async_trait::async_trait]
 impl RouterPriv for Calculator {
     type InternalEvent = ();
     type Meta = CalculatorMeta;
 
-    async fn new(_meta: Self::Meta, _ctx: Ctx<Self>) -> Self {
-        Self::default()
+    fn new(_meta: Self::Meta, _ctx: Ctx<Self>) -> impl Future<Output = Self> {
+        future::ready(Self::default())
     }
 
     fn handle_internal_event(&self, internal: Self::InternalEvent) {
@@ -96,7 +95,6 @@ impl RouterPriv for Calculator {
     }
 }
 
-#[async_trait::async_trait]
 impl RouterBase for Calculator {
     type Event = ();
     type Notif = CalculatorNotif;
@@ -109,7 +107,7 @@ impl RouterBase for Calculator {
     }
 
     async fn shutdown(self) -> Self::ShutdownResult {
-        Arc::try_unwrap(self.battery).unwrap().into_inner()
+        async move { Arc::try_unwrap(self.battery).unwrap().into_inner() }.await
     }
 }
 

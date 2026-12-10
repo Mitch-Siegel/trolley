@@ -5,7 +5,6 @@ edition = "2024"
 
 [dependencies]
 trolley_macros = { path = "../trolley_macros" }
-async-trait = "0.1.89"
 tokio = { version = "1.49.0", features = ["sync", "time", "macros", "rt"] }
 tracing = "0.1.44"
 
