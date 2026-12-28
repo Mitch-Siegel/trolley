@@ -5,30 +5,23 @@ use tokio::{sync::mpsc, task::JoinHandle};
 pub struct Sender<E> {
     event_tx: mpsc::Sender<E>,
 }
-impl<E> Sender<E>
-where
-    E: fmt::Debug,
-{
+impl<E> Sender<E> {
     #[must_use]
     pub const fn new(event_tx: mpsc::Sender<E>) -> Self {
         Self { event_tx }
     }
 
     pub async fn send(&self, event: E) {
-        tracing::trace!("EventSender::send({:?})", event);
-        match self.event_tx.send(event).await {
-            Ok(()) => (),
-            Err(e) => {
-                tracing::error!(
-                    "unable to send event: {}\nSomething has gone badly wrong - panicking (event_tx {:?})",
-                    e,
-                    self.event_tx,
-                );
-                panic!(
-                    "unable to send event: {}\nSomething has gone badly wrong - panicking (event_tx {:?})",
-                    e, self.event_tx,
-                );
-            }
+        tracing::trace!("EventSender::send()");
+        if let Err(e) = self.event_tx.send(event).await {
+            tracing::error!(
+                "unable to send event\nSomething has gone badly wrong - panicking (event_tx {:?}): {e:?}",
+                self.event_tx
+            );
+            panic!(
+                "unable to send event\nSomething has gone badly wrong - panicking (event_tx {:?}): {e:?}",
+                self.event_tx
+            );
         }
     }
 }

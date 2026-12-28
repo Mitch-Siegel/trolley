@@ -1,10 +1,14 @@
 pub mod call_ctx;
 pub mod events;
-pub mod routed;
 pub mod router;
 pub mod traits;
 
-pub use router::{Router, RouterBase, RouterMeta, RouterPriv};
-pub use trolley_macros::{Router, interface, router_meta};
+pub(crate) mod runtime;
+
+pub use router::{InternalEventHandler, NotificationHandler, Router, Spawnable};
+pub use trolley_macros::{Router, interface};
 
 pub use traits::{Service, ServiceMut};
+
+use std::time;
+pub type Duration = time::Duration;

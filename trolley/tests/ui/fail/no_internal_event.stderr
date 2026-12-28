@@ -1,0 +1,16 @@
+error[E0599]: the method `send_internal_event` exists for struct `RouterCtx<ServiceProvider>`, but its trait bounds were not satisfied
+  --> tests/ui/fail/no_internal_event.rs:15:13
+   |
+ 4 | struct ServiceProvider {}
+   | ---------------------- doesn't satisfy `ServiceProvider: InternalEventHandler`
+...
+15 |         ctx.send_internal_event(()).unwrap();
+   |             ^^^^^^^^^^^^^^^^^^^
+   |
+   = note: the following trait bounds were not satisfied:
+           `ServiceProvider: InternalEventHandler`
+note: the trait `InternalEventHandler` must be implemented
+  --> src/router.rs
+   |
+   | pub trait InternalEventHandler: Spawnable {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

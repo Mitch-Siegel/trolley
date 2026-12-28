@@ -1,17 +1,15 @@
-use std::fmt;
-
-pub trait Service<Input>: fmt::Debug
+pub trait Service<Input>: Send + Sync + 'static
 where
-    Input: fmt::Debug,
+    Input: Send + 'static,
 {
-    type Output: fmt::Debug;
+    type Output: Send;
     fn call(&self, input: Input) -> impl Future<Output = Self::Output> + Send;
 }
 
-pub trait ServiceMut<Input>: fmt::Debug
+pub trait ServiceMut<Input>: Send + Sync + 'static
 where
-    Input: fmt::Debug,
+    Input: Send + 'static,
 {
-    type Output: fmt::Debug;
+    type Output: Send;
     fn call(&mut self, input: Input) -> impl Future<Output = Self::Output> + Send;
 }

@@ -1,0 +1,62 @@
+error[E0599]: the method `notify` exists for struct `RouterCtx<ServiceProvider>`, but its trait bounds were not satisfied
+  --> tests/ui/fail/no_notif_derive_router.rs:15:13
+   |
+ 4 | struct ServiceProvider {}
+   | ---------------------- doesn't satisfy `ServiceProvider: NotificationHandler`
+...
+15 |         ctx.notify(()).unwrap();
+   |             ^^^^^^ method cannot be called on `RouterCtx<ServiceProvider>` due to unsatisfied trait bounds
+   |
+   = note: the following trait bounds were not satisfied:
+           `ServiceProvider: NotificationHandler`
+note: the trait `NotificationHandler` must be implemented
+  --> src/router.rs
+   |
+   | pub trait NotificationHandler: Spawnable {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0599]: the method `notify` exists for struct `ServiceProviderHandle`, but its trait bounds were not satisfied
+  --> tests/ui/fail/no_notif_derive_router.rs:26:12
+   |
+ 3 | #[derive(Router)]
+   |          ------ method `notify` not found for this struct
+ 4 | struct ServiceProvider {}
+   | ---------------------- doesn't satisfy `ServiceProvider: NotificationHandler`
+...
+26 |     handle.notify(()).await.unwrap();
+   |            ^^^^^^ method cannot be called on `ServiceProviderHandle` due to unsatisfied trait bounds
+   |
+note: trait bound `ServiceProvider: NotificationHandler` was not satisfied
+  --> tests/ui/fail/no_notif_derive_router.rs:4:8
+   |
+ 4 | struct ServiceProvider {}
+   |        ^^^^^^^^^^^^^^^
+note: the trait `NotificationHandler` must be implemented
+  --> src/router.rs
+   |
+   | pub trait NotificationHandler: Spawnable {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0599]: the method `try_notify` exists for struct `ServiceProviderHandle`, but its trait bounds were not satisfied
+  --> tests/ui/fail/no_notif_derive_router.rs:27:12
+   |
+ 3 | #[derive(Router)]
+   |          ------ method `try_notify` not found for this struct
+ 4 | struct ServiceProvider {}
+   | ---------------------- doesn't satisfy `ServiceProvider: NotificationHandler`
+...
+27 |     handle.try_notify(()).unwrap();
+   |            ^^^^^^^^^^ method cannot be called on `ServiceProviderHandle` due to unsatisfied trait bounds
+   |
+note: trait bound `ServiceProvider: NotificationHandler` was not satisfied
+  --> tests/ui/fail/no_notif_derive_router.rs:4:8
+   |
+ 4 | struct ServiceProvider {}
+   |        ^^^^^^^^^^^^^^^
+   = note: the following trait bounds were not satisfied:
+           `ServiceProvider: NotificationHandler`
+note: the trait `NotificationHandler` must be implemented
+  --> src/router.rs
+   |
+   | pub trait NotificationHandler: Spawnable {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

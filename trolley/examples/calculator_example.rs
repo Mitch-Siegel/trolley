@@ -1,23 +1,11 @@
-use trolley::{Router, RouterBase, RouterPriv, router::Ctx};
+use trolley::{NotificationHandler, Router, Spawnable, router::RouterCtx};
 
-use std::{future, sync::Arc};
+use std::sync::Arc;
 use tokio::{
     sync::RwLock,
     task::JoinSet,
     time::{Duration, sleep},
 };
-
-#[allow(clippy::all)]
-#[allow(clippy::absolute_paths)]
-#[allow(clippy::wildcard_imports)]
-#[allow(clippy::use_self)]
-#[allow(clippy::elidable_lifetime_names)]
-#[allow(clippy::semicolon_if_nothing_returned)]
-mod generated {
-    use super::*;
-    include!(concat!(env!("OUT_DIR"), "/trolley_calculator.rs"));
-}
-pub use generated::*;
 
 #[derive(Debug)]
 pub enum AdditionError {
@@ -54,27 +42,14 @@ pub struct Battery {
 }
 
 #[derive(Debug)]
-#[trolley::router_meta(Calculator)]
-pub struct CalculatorMeta {}
+pub struct CalculatorMeta {
+    starting_charge: Option<u8>,
+}
 
-#[derive(Debug, Router)]
+#[derive(Router)]
 pub struct Calculator {
+    _ctx: RouterCtx<Self>,
     battery: Arc<RwLock<Option<Battery>>>,
-}
-
-impl Calculator {
-    #[must_use]
-    pub fn new() -> Self {
-        Self {
-            battery: Arc::new(RwLock::new(Some(Battery { charge: 100 }))),
-        }
-    }
-}
-
-impl Default for Calculator {
-    fn default() -> Self {
-        Self::new()
-    }
 }
 
 #[derive(Debug)]
@@ -82,32 +57,36 @@ pub enum CalculatorNotif {
     BatteryRemoved,
 }
 
-impl RouterPriv for Calculator {
-    type InternalEvent = ();
-    type Meta = CalculatorMeta;
-
-    fn new(_meta: Self::Meta, _ctx: Ctx<Self>) -> impl Future<Output = Self> {
-        future::ready(Self::default())
-    }
-
-    fn handle_internal_event(&self, internal: Self::InternalEvent) {
-        unimplemented!("{:?}", internal);
-    }
-}
-
-impl RouterBase for Calculator {
+impl Spawnable for Calculator {
     type Event = ();
-    type Notif = CalculatorNotif;
+    type Meta = CalculatorMeta;
     type ShutdownResult = Option<Battery>;
 
-    fn handle_notification(&mut self, notif: Self::Notif) {
-        match notif {
-            Self::Notif::BatteryRemoved => *self.battery.try_write().unwrap() = None,
+    #[expect(clippy::unused_async_trait_impl)]
+    async fn new(meta: Self::Meta, ctx: RouterCtx<Self>) -> Self {
+        Self {
+            _ctx: ctx,
+            battery: Arc::new(RwLock::new(
+                meta.starting_charge.map(|charge| Battery { charge }),
+            )),
         }
     }
 
+    #[expect(clippy::unused_async_trait_impl)]
     async fn shutdown(self) -> Self::ShutdownResult {
-        async move { Arc::try_unwrap(self.battery).unwrap().into_inner() }.await
+        Arc::into_inner(self.battery).unwrap().into_inner()
+    }
+}
+
+impl NotificationHandler for Calculator {
+    type Notif = CalculatorNotif;
+
+    fn handle_notification(&mut self, notif: Self::Notif) {
+        match notif {
+            CalculatorNotif::BatteryRemoved => {
+                self.battery.try_write().unwrap().take();
+            }
+        }
     }
 }
 
@@ -119,19 +98,24 @@ async fn main() {
         .with_max_level(tracing::Level::DEBUG)
         .init();
 
-    let (handle, _events) = Calculator::spawn(CalculatorMeta {}, 3).await;
+    let (handle, _events) = Calculator::spawn(
+        CalculatorMeta {
+            starting_charge: Some(4),
+        },
+        3,
+        4,
+        4,
+        4,
+        Some(4),
+    )
+    .await;
 
     let mut really_hard_tasks = JoinSet::new();
 
     for to_add in 0..10 {
         tracing::debug!("spawn task {}", to_add);
         let my_handle = handle.clone();
-        really_hard_tasks.spawn(async move {
-            my_handle
-                .with_timeout(Duration::from_secs(5))
-                .add(123, to_add)
-                .await
-        });
+        really_hard_tasks.spawn(async move { my_handle.add(123, to_add).await });
     }
     tracing::info!("done spawning tasks");
 

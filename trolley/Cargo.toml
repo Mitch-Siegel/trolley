@@ -8,9 +8,23 @@ trolley_macros = { path = "../trolley_macros" }
 tokio = { version = "1.49.0", features = ["sync", "time", "macros", "rt"] }
 tracing = "0.1.44"
 
+
+[[example]]
+name = "calculator_example"
+path = "examples/calculator_example.rs"
+required-features = []
+test = true
+
+
+
 [features]
 # pass Span::current() from call site of caller to router and receiving end
 route_spans = []
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+tokio = { version = "1.49.0", features = ["rt-multi-thread"] }
+tracing-subscriber = "0.3.24"
+trybuild = "1.0.128"

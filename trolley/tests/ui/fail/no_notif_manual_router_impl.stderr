@@ -1,0 +1,50 @@
+error[E0599]: the method `notify` exists for struct `RouterCtx<ServiceProvider>`, but its trait bounds were not satisfied
+  --> tests/ui/fail/no_notif_manual_router_impl.rs:14:13
+   |
+ 3 | struct ServiceProvider {}
+   | ---------------------- doesn't satisfy `ServiceProvider: NotificationHandler`
+...
+14 |         ctx.notify(()).unwrap();
+   |             ^^^^^^ method cannot be called on `RouterCtx<ServiceProvider>` due to unsatisfied trait bounds
+   |
+   = note: the following trait bounds were not satisfied:
+           `ServiceProvider: NotificationHandler`
+note: the trait `NotificationHandler` must be implemented
+  --> src/router.rs
+   |
+   | pub trait NotificationHandler: Spawnable {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0599]: the method `notify` exists for struct `trolley::router::Handle<ServiceProvider>`, but its trait bounds were not satisfied
+  --> tests/ui/fail/no_notif_manual_router_impl.rs:28:12
+   |
+ 3 | struct ServiceProvider {}
+   | ---------------------- doesn't satisfy `ServiceProvider: NotificationHandler`
+...
+28 |     handle.notify(()).await.unwrap();
+   |            ^^^^^^ method cannot be called on `trolley::router::Handle<ServiceProvider>` due to unsatisfied trait bounds
+   |
+   = note: the following trait bounds were not satisfied:
+           `ServiceProvider: NotificationHandler`
+note: the trait `NotificationHandler` must be implemented
+  --> src/router.rs
+   |
+   | pub trait NotificationHandler: Spawnable {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0599]: the method `try_notify` exists for struct `trolley::router::Handle<ServiceProvider>`, but its trait bounds were not satisfied
+  --> tests/ui/fail/no_notif_manual_router_impl.rs:29:12
+   |
+ 3 | struct ServiceProvider {}
+   | ---------------------- doesn't satisfy `ServiceProvider: NotificationHandler`
+...
+29 |     handle.try_notify(()).unwrap();
+   |            ^^^^^^^^^^ method cannot be called on `trolley::router::Handle<ServiceProvider>` due to unsatisfied trait bounds
+   |
+   = note: the following trait bounds were not satisfied:
+           `ServiceProvider: NotificationHandler`
+note: the trait `NotificationHandler` must be implemented
+  --> src/router.rs
+   |
+   | pub trait NotificationHandler: Spawnable {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

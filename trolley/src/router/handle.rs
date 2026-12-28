@@ -1,32 +1,36 @@
 use std::{
+    any::Any,
     fmt, marker,
     sync::{Arc, Weak},
 };
 
-use tokio::sync::{RwLock, mpsc, oneshot};
+use tokio::{
+    sync::{RwLock, oneshot},
+    time::{self, Instant},
+};
 use tracing::instrument;
 
 use crate::{
     Service, ServiceMut,
-    routed::{self, Timeout},
-    router::{Router, RouterBase},
+    router::{CallError, NotificationHandler, Router, Spawnable},
+    runtime::{Prio, QueuedAction, SharedActionQueue, asymmetric_queue::TryPushError},
 };
 
-type ShutdownDoneRx<State> = oneshot::Sender<<State as RouterBase>::ShutdownResult>;
+pub(crate) type ShutdownDoneTx<State> = oneshot::Sender<State>;
 
+/// User-facing type which describes the interface to call a running [Router], returned by spawning the router
 pub struct Handle<State>
 where
     State: Router,
 {
+    q: SharedActionQueue<State>,
     // FUTURE: monitoring/diagnostics:
     // FUTURE: call queue depth monitoring
     // FUTURE: notif queue depth monitoring
     // FUTURE: internal event queue depth monitoring
     // FUTURE: event queue depth monitoring
     // FUTURE: time statistics (per call type and total?)
-    cmd_tx: mpsc::Sender<Box<dyn routed::AnyCall<State>>>,
-    notif_tx: mpsc::Sender<<State as RouterBase>::Notif>,
-    shutdown_channels: Arc<RwLock<Option<oneshot::Sender<ShutdownDoneRx<State>>>>>,
+    shutdown_channel: Arc<RwLock<Option<oneshot::Sender<ShutdownDoneTx<State>>>>>,
     alive: Weak<()>,
     _state: marker::PhantomData<State>,
 }
@@ -36,15 +40,13 @@ where
     State: Router,
 {
     pub(crate) fn new(
-        cmd_tx: mpsc::Sender<Box<dyn routed::AnyCall<State>>>,
-        notif_tx: mpsc::Sender<<State as RouterBase>::Notif>,
-        shutdown_tx: oneshot::Sender<ShutdownDoneRx<State>>,
+        q: SharedActionQueue<State>,
+        shutdown_tx: oneshot::Sender<ShutdownDoneTx<State>>,
         alive: Weak<()>,
     ) -> Self {
         Self {
-            cmd_tx,
-            notif_tx,
-            shutdown_channels: Arc::new(RwLock::new(Some(shutdown_tx))),
+            q,
+            shutdown_channel: Arc::new(RwLock::new(Some(shutdown_tx))),
             alive,
             _state: marker::PhantomData,
         }
@@ -57,9 +59,8 @@ where
 {
     fn clone(&self) -> Self {
         Self {
-            cmd_tx: self.cmd_tx.clone(),
-            notif_tx: self.notif_tx.clone(),
-            shutdown_channels: self.shutdown_channels.clone(),
+            q: self.q.clone(),
+            shutdown_channel: self.shutdown_channel.clone(),
             alive: self.alive.clone(),
             _state: marker::PhantomData,
         }
@@ -73,107 +74,135 @@ pub enum NotifyError {
 
 #[derive(Debug)]
 pub enum TryNotifyError<T> {
-    RouterShutdown,
+    RouterShutdown(T),
     Full(T),
+}
+
+type Duration = time::Duration;
+
+fn calc_timeouts(
+    queue_timeout: Option<Duration>,
+    state_timeout: Option<Duration>,
+    execute_timeout: Option<Duration>,
+) -> (Option<Instant>, Option<Instant>, Option<Instant>) {
+    let mut end = Instant::now();
+
+    let queue_timeout = queue_timeout.map(|d| {
+        end += d;
+        end
+    });
+
+    let state_timeout = state_timeout.map(|d| {
+        end += d;
+        end
+    });
+
+    let execute_timeout = execute_timeout.map(|d| {
+        end += d;
+        end
+    });
+
+    (queue_timeout, state_timeout, execute_timeout)
 }
 
 impl<State> Handle<State>
 where
     State: Router,
 {
-    pub async fn shutdown(self) -> <State as RouterBase>::ShutdownResult {
-        let guard = self.alive.upgrade().expect("router was already shut down");
+    /// Shut down the running router, waiting for all in-flight operations to dequeue, acquire state, and finish executing (or time out)
+    pub async fn shutdown(self) -> <State as Spawnable>::ShutdownResult {
+        let (state_tx, state_rx) = oneshot::channel();
 
-        let shutdown_tx: oneshot::Sender<ShutdownDoneRx<State>> = self
-            .shutdown_channels
+        self.shutdown_channel
             .write()
             .await
             .take()
-            .expect("shutdown already in progress through another handle");
+            .unwrap()
+            .send(state_tx)
+            .unwrap_or_else(|_| panic!("unable to send shutdown message"));
 
-        let (shutdown_done_tx, shutdown_done_rx) = oneshot::channel();
-
-        shutdown_tx
-            .send(shutdown_done_tx)
-            .expect("unable to transmit shutdown message to router");
-
-        drop(guard);
-
-        shutdown_done_rx
-            .await
-            .expect("unable to receive shutdown result from router")
+        let state = state_rx.await.unwrap();
+        state.shutdown().await
     }
 
-    async fn call_routed<Output>(
-        &self,
-        routed: Box<dyn routed::AnyCall<State>>,
-        rsp_rx: oneshot::Receiver<Result<Output, routed::Error>>,
-    ) -> Result<Output, routed::Error>
-    where
-        Output: fmt::Debug,
-    {
-        let _guard = self.alive.upgrade().ok_or(routed::Error::RouterShutdown)?;
-
-        self.cmd_tx.send(routed).await.unwrap();
-        rsp_rx.await.map_err(routed::Error::RecvError)?
-    }
-
-    pub async fn notify(&self, notif: <State as RouterBase>::Notif) -> Result<(), NotifyError> {
-        let _guard = self.alive.upgrade().ok_or(NotifyError::RouterShutdown)?;
-
-        self.notif_tx
-            .send(notif)
-            .await
-            .expect("internal rx loop closed unexpectedly");
-        Ok(())
-    }
-
-    pub fn try_notify(
-        &self,
-        notif: <State as RouterBase>::Notif,
-    ) -> Result<(), TryNotifyError<<State as RouterBase>::Notif>> {
-        let Some(_guard) = self.alive.upgrade() else {
-            return Err(TryNotifyError::RouterShutdown);
-        };
-
-        match self.notif_tx.try_send(notif) {
-            Ok(()) => Ok(()),
-            Err(mpsc::error::TrySendError::Closed(_)) => {
-                panic!("internal rx loop closed unexpectedly")
-            }
-            Err(mpsc::error::TrySendError::Full(msg)) => Err(TryNotifyError::Full(msg)),
-        }
-    }
-
-    /// Note that timeout is the *total* duration allowed for both acquiring the state handle *and* executing the call
-    #[instrument(level = "trace")]
+    /// For some `Input` which `State` implements [Service] on, enqueue a call to that [Service] with the specified timeouts
+    ///
+    /// * `input` - Type for which `State` implements [Service]
+    /// * `queue_timeout` - How long the call may wait before being dequeued (None = forever)
+    /// * `state_timeout` - How long after dequeue (or initial call if `queue_timeout` is None) to wait to acquire the lock read guard on `State`
+    /// * `execute_timeout` - How long after lock guard acquisition (or `queue_timeout` if `state_timeout` is None, otherwise initial call if both are `None`) to wait for the call to complete after it starts executing
+    #[instrument(level = "trace", skip(input))]
     pub async fn call<Input>(
         &self,
         input: Input,
-        timeout: Timeout,
-    ) -> Result<<State as Service<Input>>::Output, routed::Error>
+        queue_timeout: Option<Duration>,
+        state_timeout: Option<Duration>,
+        execute_timeout: Option<Duration>,
+    ) -> Result<<State as Service<Input>>::Output, CallError>
     where
-        State: Service<Input> + fmt::Debug + Send + Sync + 'static,
-        Input: fmt::Debug + Send + 'static,
+        State: Service<Input>,
+        Input: Send + 'static,
         <State as Service<Input>>::Output: Send,
     {
-        let (call, rsp_rx) = routed::Const::new(input, timeout);
-        self.call_routed(Box::new(call), rsp_rx).await
+        let (qt, st, et) = calc_timeouts(queue_timeout, state_timeout, execute_timeout);
+
+        let (action, rsp_rx) = QueuedAction::new_call(input, qt, st, et);
+        // TODO: use result
+        let _ = self.q.push(Prio::Normal, action).await;
+        // impossible to panic because of drop-guarded sender
+        rsp_rx.await.unwrap()
     }
 
     #[instrument(level = "trace")]
     pub async fn call_mut<Input>(
         &self,
         input: Input,
-        timeout: Timeout,
-    ) -> Result<<State as ServiceMut<Input>>::Output, routed::Error>
+        queue_timeout: Option<Duration>,
+        state_timeout: Option<Duration>,
+        execute_timeout: Option<Duration>,
+    ) -> Result<<State as ServiceMut<Input>>::Output, CallError>
     where
-        State: ServiceMut<Input> + fmt::Debug + Send + Sync + 'static,
+        State: ServiceMut<Input>,
         Input: fmt::Debug + Send + 'static,
         <State as ServiceMut<Input>>::Output: Send,
     {
-        let (call, rsp_rx) = routed::Mut::new(input, timeout);
-        self.call_routed(Box::new(call), rsp_rx).await
+        let (qt, st, et) = calc_timeouts(queue_timeout, state_timeout, execute_timeout);
+
+        let (action, rsp_rx) = QueuedAction::new_call_mut(input, qt, st, et);
+        // TODO: handle result
+        let _ = self.q.push(Prio::Normal, action).await;
+        // impossible to panic because of drop-guarded sender
+        rsp_rx.await.unwrap()
+    }
+}
+
+impl<State> Handle<State>
+where
+    State: Router + NotificationHandler,
+{
+    pub async fn notify(&self, notif: State::Notif) -> Result<(), NotifyError> {
+        let action = QueuedAction::new_notif(notif, None, None, None);
+        // TODO: handle result
+        let _ = self.q.push(Prio::Preempt, action).await;
+        Ok(())
+    }
+
+    pub fn try_notify(&self, notif: State::Notif) -> Result<(), TryNotifyError<State::Notif>> {
+        let action = QueuedAction::new_notif(notif, None, None, None);
+
+        match self.q.try_push(Prio::Preempt, action) {
+            Ok(()) => Ok(()),
+            Err(TryPushError::Closed(action)) => {
+                let runnable: Box<dyn Any> = action.take_runnable();
+                let notif: State::Notif = *runnable.downcast().unwrap();
+                Err(TryNotifyError::RouterShutdown(notif))
+            }
+            Err(TryPushError::Full(action)) => {
+                let runnable: Box<dyn Any> = action.take_runnable();
+                let notif: State::Notif = *runnable.downcast().unwrap();
+                Err(TryNotifyError::Full(notif))
+            }
+        }
     }
 }
 

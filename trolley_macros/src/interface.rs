@@ -2,31 +2,25 @@ use proc_macro2::TokenStream;
 use quote::{quote, quote_spanned};
 use syn::{parse2, spanned::Spanned};
 
-use trolley_infra::{ServiceMethodInfo, extract_method_info, interface_generator};
-
-struct GeneratedMethod {
-    _registry_method: TokenStream,
-    call_params_struct: TokenStream,
-    params_and_impl: TokenStream,
-}
+use crate::util;
 
 fn generate_method(
     self_ty: &syn::Type,
-    generics: &interface_generator::GenericsTokenStreams,
-    info: ServiceMethodInfo,
-) -> GeneratedMethod {
-    let ServiceMethodInfo {
+    generics: &util::GenericsTokenStreams,
+    info: util::ServiceMethodInfo,
+) -> util::GeneratedMethod {
+    let util::ServiceMethodInfo {
         name: method_name,
         sig_ident_span,
         args,
         mutness,
         asyncness,
         maybe_ret,
-        struct_name,
+        struct_name: router_type_name,
     } = info;
 
-    let interface_generator::GenericsTokenStreams {
-        generic_params: _,
+    let util::GenericsTokenStreams {
+        _generic_params: _,
         ty_generics,
         impl_generics,
         maybe_where_clause,
@@ -55,40 +49,39 @@ fn generate_method(
     };
 
     let call_params_struct = quote! {#[derive(Debug)]
-    pub struct #struct_name #impl_generics #maybe_where_clause {
+    pub struct #router_type_name #impl_generics #maybe_where_clause {
         #( pub #fields: #types ),*
     }};
 
-    let (registry_method, params_and_impl) = {
+    let (service_impl, handle_method) = {
         let return_type = maybe_ret.map_or_else(|| quote! {()}, |ty| quote! {#ty});
 
-        let registry_method = quote! {
-            pub async fn #method_name(&self, #( #fields: #types, )* timeout: ::tokio::time::Duration) ->
-                ::std::result::Result<#return_type, ::trolley::router::routed::RoutedCallError>
-            {
-                let input = #struct_name { #( #fields ),* };
-                self.0.#router_call_method(input, timeout).await
-            }
-        };
-
         let service_trait_impl = quote! {
-            impl #impl_generics ::trolley::#implemented_trait<#struct_name #ty_generics> for #self_ty #maybe_where_clause {
+            impl #impl_generics ::trolley::#implemented_trait<#router_type_name #ty_generics> for #self_ty #maybe_where_clause {
                 type Output = #return_type;
 
-                async fn call (&#maybe_mut self, input: #struct_name #ty_generics) -> #return_type {
-                    let #struct_name { #( #fields ),* } = input;
+                async fn call (&#maybe_mut self, input: #router_type_name #ty_generics) -> #return_type {
+                    let #router_type_name { #( #fields ),* } = input;
                     self.#method_name( #( #fields),* )#maybe_await
                 }
             }
         };
 
-        (registry_method, service_trait_impl)
+        let handle_method = quote! {
+            pub async fn #method_name(&self, #( #fields: #types, )*) ->
+                ::std::result::Result<#return_type, ::trolley::router::CallError>
+            {
+                let input = #router_type_name { #( #fields ),* };
+                self.inner.#router_call_method(input, self.dequeue_timeout, self.state_timeout, self.exec_timeout).await
+            }
+        };
+        (service_trait_impl, handle_method)
     };
 
-    GeneratedMethod {
-        _registry_method: registry_method,
+    util::GeneratedMethod {
         call_params_struct,
-        params_and_impl,
+        service_impl,
+        handle_method,
     }
 }
 
@@ -158,9 +151,9 @@ pub(crate) fn interface(attr: &TokenStream, item: TokenStream, _allow_async: boo
     }
 
     // collect info from every method
-    let mut method_infos = Vec::<ServiceMethodInfo>::new();
+    let mut method_infos = Vec::<util::ServiceMethodInfo>::new();
     for method in public_methods {
-        let method_info = match extract_method_info(method) {
+        let method_info = match util::extract_method_info(method) {
             Ok(info) => info,
             Err(e) => return e,
         };
@@ -169,10 +162,11 @@ pub(crate) fn interface(attr: &TokenStream, item: TokenStream, _allow_async: boo
 
     let self_ty = &*implementation.self_ty;
 
-    let generics: interface_generator::GenericsTokenStreams =
-        implementation.generics.clone().into();
+    let generics: util::GenericsTokenStreams = implementation.generics.clone().into();
 
     let mut impl_quotes: Vec<TokenStream> = Vec::new();
+
+    let mut handle_methods: Vec<TokenStream> = Vec::new();
     // let mut registry: Vec<TokenStream> = Vec::new();
 
     // generate for each method:
@@ -180,15 +174,16 @@ pub(crate) fn interface(attr: &TokenStream, item: TokenStream, _allow_async: boo
     // - argument struct containing same fields as method
     // - implementation of corresponding service trait for the type
     for info in method_infos {
-        let GeneratedMethod {
-            _registry_method: _,
+        let util::GeneratedMethod {
             call_params_struct,
-            params_and_impl,
+            service_impl,
+            handle_method,
         } = generate_method(self_ty, &generics, info);
 
         // registry.push(registry_method);
         impl_quotes.push(call_params_struct);
-        impl_quotes.push(params_and_impl);
+        impl_quotes.push(service_impl);
+        handle_methods.push(handle_method);
     }
 
     // emit:
@@ -196,10 +191,31 @@ pub(crate) fn interface(attr: &TokenStream, item: TokenStream, _allow_async: boo
     // - registry macro that emits the callers for router handle to implement
     // - implementations of the service traits for every method on the type
 
+    let handle_name = if let syn::Type::Path(tp) = &*implementation.self_ty {
+        let mut segments = tp.path.segments.clone().into_iter().rev();
+        let last_segment = segments.next().unwrap();
+        let handle_name = util::make_handle_name(&last_segment.ident);
+
+        let seg_idents = segments.map(|seg| seg.ident);
+
+        quote! {
+            #( #seg_idents::) * #handle_name
+        }
+    } else {
+        return quote_spanned! { implementation.self_ty.span() =>
+            const _: () = { compile_error!("service interface may only be applied to type paths");};
+        };
+    };
+
     quote! {
 
         #implementation
 
         #( #impl_quotes )*
+
+        // TODO: generics here
+        impl #handle_name {
+            #( #handle_methods )*
+        }
     }
 }
