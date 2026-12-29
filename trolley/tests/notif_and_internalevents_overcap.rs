@@ -19,20 +19,20 @@ struct PastCapTester {
     n_notifs: Arc<AtomicUsize>,
 }
 
-struct PastCapTesterMeta {
+struct PastCapTesterParams {
     send_from_new: bool,
     n_internal_events: Arc<AtomicUsize>,
     n_notifs: Arc<AtomicUsize>,
 }
 
 impl Spawnable for PastCapTester {
-    type Event = ();
-    type Meta = PastCapTesterMeta;
+    type Params = PastCapTesterParams;
     type ShutdownResult = ();
+    type Event = ();
 
     #[expect(clippy::unused_async_trait_impl)]
-    async fn new(meta: Self::Meta, ctx: RouterCtx<Self>) -> Self {
-        if meta.send_from_new {
+    async fn new(params: Self::Params, ctx: RouterCtx<Self>) -> Self {
+        if params.send_from_new {
             for _ in 0..MAX_CAP {
                 assert!(ctx.send_internal_event(1).is_ok());
                 assert!(ctx.notify(None).is_ok());
@@ -41,8 +41,8 @@ impl Spawnable for PastCapTester {
 
         Self {
             ctx,
-            n_internal_events: meta.n_internal_events,
-            n_notifs: meta.n_notifs,
+            n_internal_events: params.n_internal_events,
+            n_notifs: params.n_notifs,
         }
     }
 
@@ -93,7 +93,7 @@ async fn spawn(send_from_new: bool) -> (PastCapTesterHandle, Arc<AtomicUsize>, A
     let n_internal_events = Arc::new(AtomicUsize::new(0));
     let n_notifs = Arc::new(AtomicUsize::new(0));
 
-    let meta = PastCapTesterMeta {
+    let params = PastCapTesterParams {
         send_from_new,
         n_internal_events: n_internal_events.clone(),
         n_notifs: n_notifs.clone(),
@@ -101,7 +101,7 @@ async fn spawn(send_from_new: bool) -> (PastCapTesterHandle, Arc<AtomicUsize>, A
 
     let (handle, _events) = time::timeout(
         DEADLOCK_TIMEOUT,
-        PastCapTester::spawn(meta, 1, 1, 1, 1, None),
+        PastCapTester::spawn(params, 1, 1, 1, 1, None),
     )
     .await
     .expect("spawn deadlocked");

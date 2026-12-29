@@ -1,3 +1,6 @@
+//! The call context implements a builder pattern so that callers may construct different types of calls.
+//! FUTURE: improve docs
+
 use std::fmt;
 
 use tokio::time::Duration;
@@ -7,6 +10,8 @@ use crate::{
     router::{self, CallError},
 };
 
+/// Describes a builder for calling a service
+/// FUTURE: improve docs
 #[derive(Debug, Copy, Clone)]
 pub struct CallCtx<'a, State>
 where
@@ -20,6 +25,7 @@ impl<State> CallCtx<'_, State>
 where
     State: Router,
 {
+    /// Call the service implemented by the router over `Input`
     pub async fn call<Input>(
         &self,
         input: Input,
@@ -37,6 +43,7 @@ where
             .await
     }
 
+    /// Call the mut service implemented by the router over `Input`
     pub async fn call_mut<Input>(
         &self,
         input: Input,

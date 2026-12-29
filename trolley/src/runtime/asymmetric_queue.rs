@@ -12,7 +12,7 @@ use priority_semaphore::{PrioritySemaphore, PrioritySemaphorePermit};
 #[cfg(test)]
 mod tests;
 
-#[derive(PartialOrd, Ord, PartialEq, Eq)]
+#[derive(Copy, Clone, PartialOrd, Ord, PartialEq, Eq)]
 pub(crate) enum Prio {
     Normal,
     Preempt,
@@ -45,15 +45,15 @@ impl<State> Ord for AsymQueueItem<State> {
     }
 }
 
-#[derive(Debug)]
-pub(crate) enum PushError<T> {
-    Closed(T),
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ReserveError {
+    Closed,
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum TryPushError<T> {
-    Closed(T),
-    Full(T),
+pub(crate) enum TryReserveError {
+    Closed,
+    Full,
 }
 
 mod inner;
@@ -65,6 +65,22 @@ pub(crate) struct AsymQueue<T> {
     preempt_cap: PrioritySemaphore<2>,
     on_push: Notify,
     inner: Mutex<AsymQueueInner<T>>,
+}
+
+pub(crate) struct PushGuard<'g, T> {
+    guard: MutexGuard<'g, AsymQueueInner<T>>,
+    on_push: &'g Notify,
+    prio: Prio,
+    permit: PrioritySemaphorePermit<2>,
+}
+
+impl<T> PushGuard<'_, T> {
+    pub(crate) fn push(mut self, item: T) {
+        self.guard
+            .push(self.prio, self.permit, item)
+            .unwrap_or_else(|_| unreachable!());
+        self.on_push.notify_one();
+    }
 }
 
 pub(super) struct PopGuard<'g, T> {
@@ -100,63 +116,71 @@ impl<T> AsymQueue<T> {
         }
     }
 
-    async fn push_inner(&self, prio: Prio, cap_prio: usize, item: T) -> Result<(), PushError<T>> {
-        // before even trying to get a permit, make sure we're not closed
-        {
-            if self.inner.lock().unwrap().closed() {
-                return Err(PushError::Closed(item));
-            }
-            // FUTURE: hold guard across an initial try_acquire to prevent double-locking?
+    async fn reserve_inner(
+        &self,
+        prio: Prio,
+        cap_prio: usize,
+    ) -> Result<PushGuard<'_, T>, ReserveError> {
+        if self.inner.lock().unwrap().closed() {
+            return Err(ReserveError::Closed);
         }
+
         let permit = match prio {
             Prio::Normal => self.normal_cap.acquire(cap_prio),
             Prio::Preempt => self.preempt_cap.acquire(cap_prio),
         }
         .await;
 
-        // reacquire guard, hold for the rest of the function
-        let mut inner = self.inner.lock().unwrap();
-        // TODO: use result type here
-        inner
-            .push(prio, permit, item)
-            .unwrap_or_else(|_| panic!("couldn't push"));
-        self.on_push.notify_one();
-        Ok(())
-    }
-
-    fn try_push_inner(&self, prio: Prio, cap_prio: usize, item: T) -> Result<(), TryPushError<T>> {
-        let mut inner = self.inner.lock().unwrap();
+        let inner = self.inner.lock().unwrap();
         if inner.closed() {
-            return Err(TryPushError::Closed(item));
+            return Err(ReserveError::Closed);
         }
 
-        let maybe_permit = match prio {
+        Ok(PushGuard {
+            guard: inner,
+            on_push: &self.on_push,
+            prio,
+            permit,
+        })
+    }
+
+    fn try_reserve_inner(
+        &self,
+        prio: Prio,
+        cap_prio: usize,
+    ) -> Result<PushGuard<'_, T>, TryReserveError> {
+        let inner = self.inner.lock().unwrap();
+        if inner.closed() {
+            return Err(TryReserveError::Closed);
+        }
+
+        let permit = match prio {
             Prio::Normal => self.normal_cap.try_acquire(cap_prio),
             Prio::Preempt => self.preempt_cap.try_acquire(cap_prio),
-        };
-
-        if let Some(permit) = maybe_permit {
-            inner.push(prio, permit, item).map_err(|e| match e {
-                PushError::Closed(action) => TryPushError::Closed(action),
-            })?;
-
-            self.on_push.notify_one();
-            Ok(())
-        } else {
-            Err(TryPushError::Full(item))
         }
+        .ok_or(TryReserveError::Full)?;
+
+        Ok(PushGuard {
+            guard: inner,
+            on_push: &self.on_push,
+            prio,
+            permit,
+        })
     }
 
-    pub(crate) fn try_push(&self, prio: Prio, action: T) -> Result<(), TryPushError<T>> {
-        self.try_push_inner(prio, 0, action)
+    pub(crate) fn try_reserve(&self, prio: Prio) -> Result<PushGuard<'_, T>, TryReserveError> {
+        self.try_reserve_inner(prio, 0)
     }
 
-    pub(crate) fn try_push_with_overcap(&self, prio: Prio, item: T) -> Result<(), TryPushError<T>> {
-        self.try_push_inner(prio, 1, item)
+    pub(crate) fn try_reserve_with_overcap(
+        &self,
+        prio: Prio,
+    ) -> Result<PushGuard<'_, T>, TryReserveError> {
+        self.try_reserve_inner(prio, 1)
     }
 
-    pub(crate) async fn push(&self, prio: Prio, item: T) -> Result<(), PushError<T>> {
-        self.push_inner(prio, 0, item).await
+    pub(crate) async fn reserve(&self, prio: Prio) -> Result<PushGuard<'_, T>, ReserveError> {
+        self.reserve_inner(prio, 0).await
     }
 
     pub(super) fn try_pop(&self) -> Option<(PopGuard<'_, T>, T)> {

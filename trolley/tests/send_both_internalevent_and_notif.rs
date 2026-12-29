@@ -14,23 +14,23 @@ struct InternalEventAndNotifHandler {
     n_notifs: Arc<AtomicUsize>,
 }
 
-struct InternalEventAndNotifHandlerMeta {
+struct InternalEventAndNotifHandlerParams {
     n_internal_events: Arc<AtomicUsize>,
     n_notifs: Arc<AtomicUsize>,
 }
 
 impl Spawnable for InternalEventAndNotifHandler {
     type Event = ();
-    type Meta = InternalEventAndNotifHandlerMeta;
+    type Params = InternalEventAndNotifHandlerParams;
     type ShutdownResult = ();
 
     #[expect(clippy::unused_async_trait_impl)]
-    async fn new(meta: Self::Meta, ctx: RouterCtx<Self>) -> Self {
+    async fn new(params: Self::Params, ctx: RouterCtx<Self>) -> Self {
         ctx.send_internal_event(234).unwrap();
 
         Self {
-            n_internal_events: meta.n_internal_events,
-            n_notifs: meta.n_notifs,
+            n_internal_events: params.n_internal_events,
+            n_notifs: params.n_notifs,
         }
     }
 
@@ -46,7 +46,7 @@ async fn make_service_provider(
     events::Receiver<<InternalEventAndNotifHandler as Spawnable>::Event>,
 ) {
     InternalEventAndNotifHandler::spawn(
-        InternalEventAndNotifHandlerMeta {
+        InternalEventAndNotifHandlerParams {
             n_internal_events,
             n_notifs,
         },

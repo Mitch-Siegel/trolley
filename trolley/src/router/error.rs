@@ -3,13 +3,17 @@ use std::{error, fmt};
 /// Errors which can occur when making a [service call](crate::traits)
 #[derive(Debug, PartialEq, Eq)]
 pub enum CallError {
+    /// The call timed out while waiting to be dequeued, acquire state, or execute
     Timeout(Timeout),
+    /// The router was shut down
+    RouterShutdown,
 }
 
 impl fmt::Display for CallError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Timeout(t) => write!(f, "{t}"),
+            Self::RouterShutdown => write!(f, "router was shut down"),
         }
     }
 }

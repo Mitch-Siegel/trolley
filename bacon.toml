@@ -1,0 +1,5 @@
+
+[jobs.missing-docs]
+command = ["cargo", "check", "--all-targets", "--all-features"]
+env = { RUSTFLAGS = "-W missing-docs" }
+need_stdout = false

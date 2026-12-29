@@ -1,3 +1,8 @@
+//! `trolley_macros` is the supporting crate containing code generation machinery to support
+//! the `trolley` library. It implements code generation for automatic implementation of
+//! `trolley::traits` traits on methods of a given type, as well as code generation to support
+//! the spawning, runtime, life cycle, and interface with types designated as service providers (or `trolley::Router`s)
+
 use proc_macro::TokenStream;
 
 mod interface;
@@ -149,11 +154,54 @@ pub(crate) mod util {
     }
 }
 
+/// Procedural macro attribute for turning methods of a given type into `trolley::Service` and `trolley::ServiceMut` implementations
+/// for each method.
+///
+/// This macro scans all functions in an inherent implementation, and does the following:
+/// 1. Requires all methods to be pub and take a `&self` or `&mut self` receiver, so they can be turned into `trolley::Service` or `trolley::ServiceMut` implementations respectively
+/// 2. Collects all non-`self` arguments to the function and generates a CamelCase-named struct containing them by name
+/// 3. Generates an implementation of the appropriate `trolley` service trait over the CamelCase-named struct
+///
+///
+/// For example,
+/// ```ignore
+/// #[trolley::interface]
+/// impl MyState {
+///     pub async fn foo(&self, a: u8, b: i8) -> Option<usize> {
+///         [...]
+///     }
+/// }
+/// ```
+///
+/// generates a
+/// ```ignore
+/// pub struct Foo {
+///     pub a: u8,
+///     pub b: i8
+/// }
+/// ```
+///
+/// and
+/// ```ignore
+/// impl trolley::Service<Foo> for MyState {
+///     type Output = Option<usize>;
+///
+///     async fn call(&self, input: Foo) -> Option<usize> {
+///         let Foo {
+///             a,
+///             b,
+///         } = input;
+///         self.foo(a, b).await
+///     }
+/// }
+/// ```
+///
 #[proc_macro_attribute]
 pub fn interface(attribute_args: TokenStream, item: TokenStream) -> TokenStream {
     interface::interface(&attribute_args.into(), item.into(), true).into()
 }
 
+/// Procedural macro derivation for the `trolley::Router` trait
 #[proc_macro_derive(Router, attributes(router_events, params))]
 pub fn router(item: TokenStream) -> TokenStream {
     router::router(item.into()).into()

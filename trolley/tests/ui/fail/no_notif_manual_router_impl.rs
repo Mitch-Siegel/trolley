@@ -2,15 +2,15 @@ use trolley::{Router, Spawnable, router::RouterCtx};
 
 struct ServiceProvider {}
 
-struct ServiceProviderMeta {}
+struct ServiceProviderParams {}
 
 impl Spawnable for ServiceProvider {
     type Event = ();
-    type Meta = ServiceProviderMeta;
+    type Params = ServiceProviderParams;
     type ShutdownResult = ();
 
     #[expect(clippy::unused_async_trait_impl)]
-    async fn new(_meta: Self::Meta, ctx: RouterCtx<Self>) -> Self {
+    async fn new(_Params: Self::Params, ctx: RouterCtx<Self>) -> Self {
         ctx.notify(()).unwrap();
         Self {}
     }
@@ -23,7 +23,7 @@ impl Router for ServiceProvider {}
 #[tokio::main]
 async fn main() {
     let (handle, _event_rx) =
-        ServiceProvider::spawn_from_meta(ServiceProviderMeta {}, 1, 1, 1, 1, None).await;
+        ServiceProvider::spawn_from_params(ServiceProviderParams {}, 1, 1, 1, 1, None).await;
 
     handle.notify(()).await.unwrap();
     handle.try_notify(()).unwrap();

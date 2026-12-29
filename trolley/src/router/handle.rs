@@ -1,5 +1,7 @@
+//! The user-facing type and supporting machinery for communicating with a router
+//! Typically wrapped by a proc-macro generated outer handle type specific to the router type
+
 use std::{
-    any::Any,
     fmt, marker,
     sync::{Arc, Weak},
 };
@@ -13,7 +15,10 @@ use tracing::instrument;
 use crate::{
     Service, ServiceMut,
     router::{CallError, NotificationHandler, Router, Spawnable},
-    runtime::{Prio, QueuedAction, SharedActionQueue, asymmetric_queue::TryPushError},
+    runtime::{
+        Prio, QueuedAction, SharedActionQueue,
+        asymmetric_queue::{ReserveError, TryReserveError},
+    },
 };
 
 pub(crate) type ShutdownDoneTx<State> = oneshot::Sender<State>;
@@ -67,14 +72,19 @@ where
     }
 }
 
+/// Returned from [`Handle::notify`]
 #[derive(Debug)]
-pub enum NotifyError {
-    RouterShutdown,
+pub enum NotifyError<T> {
+    /// Router was shut down
+    RouterShutdown(T),
 }
 
+/// Returned from [`Handle::try_notify`]
 #[derive(Debug)]
 pub enum TryNotifyError<T> {
+    /// Router was shut down
     RouterShutdown(T),
+    /// Notification queue full
     Full(T),
 }
 
@@ -110,6 +120,10 @@ where
     State: Router,
 {
     /// Shut down the running router, waiting for all in-flight operations to dequeue, acquire state, and finish executing (or time out)
+    ///
+    /// # Panics
+    /// If `State`'s implementation of [`Spawnable::shutdown()`] panics
+    /// If the router was already shut down from elsewhere
     pub async fn shutdown(self) -> <State as Spawnable>::ShutdownResult {
         let (state_tx, state_rx) = oneshot::channel();
 
@@ -119,7 +133,7 @@ where
             .take()
             .unwrap()
             .send(state_tx)
-            .unwrap_or_else(|_| panic!("unable to send shutdown message"));
+            .unwrap_or_else(|_| unreachable!("internal shutdown rx dropped"));
 
         let state = state_rx.await.unwrap();
         state.shutdown().await
@@ -131,6 +145,10 @@ where
     /// * `queue_timeout` - How long the call may wait before being dequeued (None = forever)
     /// * `state_timeout` - How long after dequeue (or initial call if `queue_timeout` is None) to wait to acquire the lock read guard on `State`
     /// * `execute_timeout` - How long after lock guard acquisition (or `queue_timeout` if `state_timeout` is None, otherwise initial call if both are `None`) to wait for the call to complete after it starts executing
+    ///
+    /// # Errors
+    /// `CallError::Timeout` - if the call times out
+    /// `CallError::RouterShutdown` - if the router is shut down before the call can be executed
     #[instrument(level = "trace", skip(input))]
     pub async fn call<Input>(
         &self,
@@ -147,12 +165,27 @@ where
         let (qt, st, et) = calc_timeouts(queue_timeout, state_timeout, execute_timeout);
 
         let (action, rsp_rx) = QueuedAction::new_call(input, qt, st, et);
-        // TODO: use result
-        let _ = self.q.push(Prio::Normal, action).await;
+        let push_guard = self
+            .q
+            .reserve(Prio::Normal)
+            .await
+            .map_err(|_| CallError::RouterShutdown)?;
+        push_guard.push(action);
+
         // impossible to panic because of drop-guarded sender
         rsp_rx.await.unwrap()
     }
 
+    /// For some `Input` which `State` implements [ServiceMut] on, enqueue a call to that [ServiceMut] with the specified timeouts
+    ///
+    /// * `input` - Type for which `State` implements [ServiceMut]
+    /// * `queue_timeout` - How long the call may wait before being dequeued (None = forever)
+    /// * `state_timeout` - How long after dequeue (or initial call if `queue_timeout` is None) to wait to acquire the lock write guard on `State`
+    /// * `execute_timeout` - How long after lock guard acquisition (or `queue_timeout` if `state_timeout` is None, otherwise initial call if both are `None`) to wait for the call to complete after it starts executing
+    ///
+    /// # Errors
+    /// `CallError::Timeout` - if the call times out
+    /// `CallError::RouterShutdown` - if the router is shut down before the call can be executed
     #[instrument(level = "trace")]
     pub async fn call_mut<Input>(
         &self,
@@ -169,8 +202,13 @@ where
         let (qt, st, et) = calc_timeouts(queue_timeout, state_timeout, execute_timeout);
 
         let (action, rsp_rx) = QueuedAction::new_call_mut(input, qt, st, et);
-        // TODO: handle result
-        let _ = self.q.push(Prio::Normal, action).await;
+        let push_guard = self
+            .q
+            .reserve(Prio::Normal)
+            .await
+            .map_err(|_| CallError::RouterShutdown)?;
+        push_guard.push(action);
+
         // impossible to panic because of drop-guarded sender
         rsp_rx.await.unwrap()
     }
@@ -180,28 +218,33 @@ impl<State> Handle<State>
 where
     State: Router + NotificationHandler,
 {
-    pub async fn notify(&self, notif: State::Notif) -> Result<(), NotifyError> {
-        let action = QueuedAction::new_notif(notif, None, None, None);
-        // TODO: handle result
-        let _ = self.q.push(Prio::Preempt, action).await;
-        Ok(())
+    /// Send a notification to the router, waiting for capacity if it's not available
+    ///
+    /// # Errors
+    /// [`NotifyError::RouterShutdown`] - when Router has been shut down
+    pub async fn notify(&self, notif: State::Notif) -> Result<(), NotifyError<State::Notif>> {
+        match self.q.reserve(Prio::Preempt).await {
+            Ok(push_guard) => {
+                push_guard.push(QueuedAction::new_notif(notif, None, None, None));
+                Ok(())
+            }
+            Err(ReserveError::Closed) => Err(NotifyError::RouterShutdown(notif)),
+        }
     }
 
+    /// Send a notification to the router, returning immediately if no capacity is available
+    ///
+    /// # Errors
+    /// [`TryNotifyError::Full`] - when the internal queue is at capacity
+    /// [`TryNotifyError::RouterShutdown`] - when Router has been shut down
     pub fn try_notify(&self, notif: State::Notif) -> Result<(), TryNotifyError<State::Notif>> {
-        let action = QueuedAction::new_notif(notif, None, None, None);
-
-        match self.q.try_push(Prio::Preempt, action) {
-            Ok(()) => Ok(()),
-            Err(TryPushError::Closed(action)) => {
-                let runnable: Box<dyn Any> = action.take_runnable();
-                let notif: State::Notif = *runnable.downcast().unwrap();
-                Err(TryNotifyError::RouterShutdown(notif))
+        match self.q.try_reserve(Prio::Preempt) {
+            Ok(push_guard) => {
+                push_guard.push(QueuedAction::new_notif(notif, None, None, None));
+                Ok(())
             }
-            Err(TryPushError::Full(action)) => {
-                let runnable: Box<dyn Any> = action.take_runnable();
-                let notif: State::Notif = *runnable.downcast().unwrap();
-                Err(TryNotifyError::Full(notif))
-            }
+            Err(TryReserveError::Closed) => Err(TryNotifyError::RouterShutdown(notif)),
+            Err(TryReserveError::Full) => Err(TryNotifyError::Full(notif)),
         }
     }
 }

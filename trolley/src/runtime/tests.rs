@@ -7,7 +7,8 @@ use std::{
 use tokio::{sync::Barrier, task, time};
 
 use super::{
-    AsymQueue, NotifyingRwLock, Prio, QueuedAction, SharedActionQueue, handle_queue_wakeup,
+    AsymQueue, InFlight, NotifyingRwLock, Prio, QueuedAction, SharedActionQueue,
+    handle_queue_wakeup,
 };
 
 use crate::{
@@ -28,12 +29,12 @@ struct Write(&'static str);
 struct WaitOnBarrier;
 
 impl Spawnable for Recorder {
-    type Meta = ();
+    type Params = ();
     type ShutdownResult = ();
     type Event = ();
 
     #[expect(clippy::unused_async_trait_impl)]
-    async fn new(_meta: Self::Meta, _ctx: RouterCtx<Self>) -> Self {
+    async fn new(_params: Self::Params, _ctx: RouterCtx<Self>) -> Self {
         unreachable!()
     }
 
@@ -85,6 +86,7 @@ fn setup(
     NotifyingRwLock<Recorder>,
     Log,
     Arc<Barrier>,
+    InFlight,
 ) {
     let log = Log::new(Mutex::new(Vec::new()));
     let barrier = Arc::new(Barrier::new(barrier_size));
@@ -95,22 +97,27 @@ fn setup(
 
     let q = Arc::new(AsymQueue::new(8, 8, None));
     let lock = NotifyingRwLock::with_max_readers(state, max_readers);
-    (q, lock, log, barrier)
+    let in_flight = InFlight::new();
+
+    (q, lock, log, barrier, in_flight)
 }
 
 fn push_read(q: &SharedActionQueue<Recorder>, name: &'static str) {
     let (action, _rsp) = QueuedAction::new_call(Read(name), None, None, None);
-    assert!(q.try_push(Prio::Normal, action).is_ok());
+    let maybe_push_guard = q.try_reserve(Prio::Normal);
+    maybe_push_guard.unwrap().push(action);
 }
 
 fn push_write(q: &SharedActionQueue<Recorder>, name: &'static str) {
     let (action, _rsp) = QueuedAction::new_call_mut(Write(name), None, None, None);
-    assert!(q.try_push(Prio::Normal, action).is_ok());
+    let maybe_push_guard = q.try_reserve(Prio::Normal);
+    maybe_push_guard.unwrap().push(action);
 }
 
 fn push_notif(q: &SharedActionQueue<Recorder>, name: &'static str) {
     let action = QueuedAction::new_notif(name, None, None, None);
-    assert!(q.try_push(Prio::Preempt, action).is_ok());
+    let maybe_push_guard = q.try_reserve(Prio::Preempt);
+    maybe_push_guard.unwrap().push(action);
 }
 
 async fn settle() {
@@ -119,8 +126,12 @@ async fn settle() {
     }
 }
 
-async fn step(q: &SharedActionQueue<Recorder>, lock: &NotifyingRwLock<Recorder>) {
-    handle_queue_wakeup(q, lock);
+async fn step(
+    q: &SharedActionQueue<Recorder>,
+    lock: &NotifyingRwLock<Recorder>,
+    in_flight: &InFlight,
+) {
+    handle_queue_wakeup(q, lock, in_flight);
     settle().await;
 }
 
@@ -130,35 +141,35 @@ fn log_of(log: &Log) -> Vec<&'static str> {
 
 #[tokio::test]
 async fn one_wakeup_drains_all_startable() {
-    let (q, lock, log, _barrier) = setup(3, 1);
+    let (q, lock, log, _barrier, in_flight) = setup(3, 1);
 
     push_read(&q, "a");
     push_read(&q, "b");
     push_read(&q, "c");
 
-    step(&q, &lock).await;
+    step(&q, &lock, &in_flight).await;
     assert_eq!(log_of(&log), ["a", "b", "c"]);
 }
 
 #[tokio::test]
 async fn priority_runs_first_budged_command_keeps_place() {
-    let (q, lock, log, _barrier) = setup(3, 1);
+    let (q, lock, log, _barrier, in_flight) = setup(3, 1);
 
     let held = lock.try_read_owned().unwrap();
 
     push_write(&q, "A");
     push_write(&q, "B");
-    step(&q, &lock).await;
+    step(&q, &lock, &in_flight).await;
 
     assert_eq!(log_of(&log), Vec::<&'static str>::new());
 
     push_notif(&q, "N");
-    step(&q, &lock).await;
+    step(&q, &lock, &in_flight).await;
     assert_eq!(log_of(&log), Vec::<&'static str>::new());
 
     drop(held);
     for _ in 0..3 {
-        step(&q, &lock).await;
+        step(&q, &lock, &in_flight).await;
     }
 
     assert_eq!(log_of(&log), ["N", "A", "B"]);
@@ -166,14 +177,15 @@ async fn priority_runs_first_budged_command_keeps_place() {
 
 #[tokio::test]
 async fn shared_commands_run_together() {
-    let (q, lock, _log, barrier) = setup(2, 3);
+    let (q, lock, _log, barrier, in_flight) = setup(2, 3);
 
     for _ in 0..2 {
         let (action, _rsp) = QueuedAction::new_call(WaitOnBarrier, None, None, None);
-        assert!(q.try_push(Prio::Normal, action).is_ok());
+        let maybe_push_guard = q.try_reserve(Prio::Normal);
+        maybe_push_guard.unwrap().push(action);
     }
 
-    handle_queue_wakeup(&q, &lock);
+    handle_queue_wakeup(&q, &lock, &in_flight);
 
     time::timeout(Duration::from_secs(1), barrier.wait())
         .await

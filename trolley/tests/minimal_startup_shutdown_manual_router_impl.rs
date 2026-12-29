@@ -22,7 +22,7 @@ impl ServiceMut<DoStuff> for ServiceProvider {
 #[tokio::test]
 async fn minimal_startup_shutdown_manual_router() {
     let (handle, _events) =
-        ServiceProvider::spawn_from_meta(ServiceProviderMeta {}, 1, 1, 1, 1, None).await;
+        ServiceProvider::spawn_from_params(ServiceProviderParams {}, 1, 1, 1, 1, None).await;
 
     handle.shutdown().await;
 }

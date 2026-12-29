@@ -1,4 +1,4 @@
-use std::{any::Any, pin::Pin};
+use std::pin::Pin;
 
 use tokio::time::{self, Instant};
 
@@ -105,13 +105,6 @@ where
         match self {
             Self::Const(qc) => qc.on_error(error),
             Self::Mut(qm) => qm.on_error(error),
-        }
-    }
-
-    pub(super) fn take(self) -> Box<dyn Any> {
-        match self {
-            Self::Const(qc) => Box::new(qc),
-            Self::Mut(qm) => Box::new(qm),
         }
     }
 }

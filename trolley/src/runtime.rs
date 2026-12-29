@@ -1,10 +1,11 @@
-use std::{any::Any, sync::Arc};
+use std::sync::Arc;
 
 use tokio::{sync::oneshot, time};
 
 use crate::{
     InternalEventHandler, NotificationHandler, Router, Service, ServiceMut,
     router::{CallError, error::Timeout},
+    runtime::in_flight::InFlight,
 };
 
 pub(crate) mod routed;
@@ -17,6 +18,7 @@ mod tests;
 
 pub(crate) mod asymmetric_queue;
 pub(super) use asymmetric_queue::AsymQueue;
+pub(super) mod in_flight;
 
 pub(crate) use asymmetric_queue::Prio;
 
@@ -120,10 +122,6 @@ impl<State> QueuedAction<State>
 where
     State: Send + Sync + 'static,
 {
-    pub(crate) fn take_runnable(self) -> Box<dyn Any> {
-        self.runnable.take()
-    }
-
     fn precheck_timeouts(&self) -> Result<(), Timeout> {
         let now = time::Instant::now();
         if let Some(dequeue_deadline) = self.dequeue_deadline
@@ -150,6 +148,7 @@ where
     pub(in crate::runtime) fn try_spawn(
         self,
         state_handle: &NotifyingRwLock<State>,
+        in_flight: &InFlight,
     ) -> Result<(), Self> {
         if let Err(t) = self.precheck_timeouts() {
             tokio::spawn(self.runnable.on_error(CallError::Timeout(t)));
@@ -165,7 +164,11 @@ where
 
         match runnable.try_acquire_state(state_handle, state_deadline) {
             Ok(Some(ready)) => {
-                tokio::spawn(ready.run(exec_deadline));
+                let token = in_flight.start();
+                tokio::spawn(async move {
+                    let _token = token;
+                    ready.run(exec_deadline).await;
+                });
                 Ok(())
             }
             Ok(None) => Ok(()),
@@ -181,8 +184,11 @@ where
 
 pub(crate) type SharedActionQueue<State> = Arc<AsymQueue<QueuedAction<State>>>;
 
-fn handle_queue_wakeup<State>(q: &SharedActionQueue<State>, state_handle: &NotifyingRwLock<State>)
-where
+fn handle_queue_wakeup<State>(
+    q: &SharedActionQueue<State>,
+    state_handle: &NotifyingRwLock<State>,
+    in_flight: &InFlight,
+) where
     State: Send + Sync + 'static,
 {
     // potentially handle more than one queue item per wakeup
@@ -194,7 +200,7 @@ where
 
         // if we can't spawn this item, we can't move on to other ones ordered after it
         // includes if we can't spawn because max concurrency, or if we are waiting on a writer to release
-        if let Err(requeue) = action.try_spawn(state_handle) {
+        if let Err(requeue) = action.try_spawn(state_handle, in_flight) {
             guard.emplace(requeue);
             return;
         }
@@ -211,14 +217,15 @@ pub(crate) async fn runtime_main<State>(
 {
     let on_push = q.on_push();
     let state_handle = Arc::new(NotifyingRwLock::with_max_readers(state, n_concurrent));
+    let in_flight = InFlight::new();
 
     let shutdown_tx = loop {
         tokio::select! {
             () = on_push.notified()  => {
-                handle_queue_wakeup(&q, &state_handle);
+                handle_queue_wakeup(&q, &state_handle, &in_flight);
             }
             () = state_handle.wait_for_guard_drop() => {
-                handle_queue_wakeup(&q, &state_handle);
+                handle_queue_wakeup(&q, &state_handle, &in_flight);
             }
             Ok(shutdown) = &mut shutdown_rx => {
                 if q.close().is_err() {
@@ -230,6 +237,8 @@ pub(crate) async fn runtime_main<State>(
             }
         }
     };
+
+    in_flight.wait_idle().await;
 
     let state = Arc::into_inner(state_handle).unwrap().into_inner();
     shutdown_tx

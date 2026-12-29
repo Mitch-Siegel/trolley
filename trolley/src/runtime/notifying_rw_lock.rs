@@ -32,7 +32,7 @@ impl<T: Send + Sync> NotifyingRwLock<T> {
 
         NotifyingRwLockReadGuard {
             guard,
-            on_drop: self.on_guard_drop.clone(),
+            _on_drop: self.on_guard_drop.clone().into(),
         }
     }
 
@@ -41,7 +41,7 @@ impl<T: Send + Sync> NotifyingRwLock<T> {
 
         NotifyingRwLockWriteGuard {
             guard,
-            on_drop: self.on_guard_drop.clone(),
+            _on_drop: self.on_guard_drop.clone().into(),
         }
     }
 
@@ -52,7 +52,7 @@ impl<T: Send + Sync> NotifyingRwLock<T> {
 
         Ok(NotifyingRwLockReadGuard {
             guard,
-            on_drop: self.on_guard_drop.clone(),
+            _on_drop: self.on_guard_drop.clone().into(),
         })
     }
 
@@ -63,7 +63,7 @@ impl<T: Send + Sync> NotifyingRwLock<T> {
 
         Ok(NotifyingRwLockWriteGuard {
             guard,
-            on_drop: self.on_guard_drop.clone(),
+            _on_drop: self.on_guard_drop.clone().into(),
         })
     }
 
@@ -72,9 +72,24 @@ impl<T: Send + Sync> NotifyingRwLock<T> {
     }
 }
 
+// just make sure this is dropped last, after the internal guard is actually released
+struct NotifyOnDrop(Arc<Notify>);
+
+impl From<Arc<Notify>> for NotifyOnDrop {
+    fn from(value: Arc<Notify>) -> Self {
+        Self(value)
+    }
+}
+
+impl Drop for NotifyOnDrop {
+    fn drop(&mut self) {
+        self.0.notify_one();
+    }
+}
+
 pub(in crate::runtime) struct NotifyingRwLockReadGuard<T> {
     guard: OwnedRwLockReadGuard<T>,
-    on_drop: Arc<Notify>,
+    _on_drop: NotifyOnDrop,
 }
 
 impl<T> ops::Deref for NotifyingRwLockReadGuard<T> {
@@ -102,15 +117,9 @@ where
         fmt::Display::fmt(&**self, f)
     }
 }
-impl<T> Drop for NotifyingRwLockReadGuard<T> {
-    fn drop(&mut self) {
-        self.on_drop.notify_one();
-    }
-}
-
 pub(in crate::runtime) struct NotifyingRwLockWriteGuard<T> {
     guard: OwnedRwLockWriteGuard<T>,
-    on_drop: Arc<Notify>,
+    _on_drop: NotifyOnDrop,
 }
 
 impl<T> ops::Deref for NotifyingRwLockWriteGuard<T> {
@@ -144,15 +153,15 @@ where
         fmt::Display::fmt(&**self, f)
     }
 }
-impl<T> Drop for NotifyingRwLockWriteGuard<T> {
-    fn drop(&mut self) {
-        self.on_drop.notify_one();
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use std::{
+        pin,
+        sync::Mutex,
+        task::{Context, Poll, Wake, Waker},
+    };
 
     use tokio::time::{Duration, timeout};
 
@@ -193,5 +202,65 @@ mod tests {
                 .await
                 .is_ok()
         );
+    }
+
+    struct LockProbe {
+        lock: Arc<NotifyingRwLock<()>>,
+        was_free: Mutex<Vec<bool>>,
+    }
+
+    impl Wake for LockProbe {
+        fn wake(self: Arc<Self>) {
+            let free = self.lock.try_write_owned().is_ok();
+            self.was_free.lock().unwrap().push(free);
+        }
+    }
+
+    #[tokio::test]
+    async fn read_releases_before_waking() {
+        let l = Arc::new(NotifyingRwLock::with_max_readers((), 1));
+
+        let probe = Arc::new(LockProbe {
+            lock: l.clone(),
+            was_free: Mutex::new(Vec::new()),
+        });
+        let waker = Waker::from(probe.clone());
+
+        let r1 = l.try_read_owned().unwrap();
+
+        let mut wait = pin::pin!(l.wait_for_guard_drop());
+        assert_eq!(
+            wait.as_mut().poll(&mut Context::from_waker(&waker)),
+            Poll::Pending
+        );
+
+        drop(r1);
+
+        // we should have been woken exactly one time, when the lock was already released
+        assert_eq!(*probe.was_free.lock().unwrap(), vec!(true));
+    }
+
+    #[tokio::test]
+    async fn write_releases_before_waking() {
+        let l = Arc::new(NotifyingRwLock::with_max_readers((), 1));
+
+        let probe = Arc::new(LockProbe {
+            lock: l.clone(),
+            was_free: Mutex::new(Vec::new()),
+        });
+        let waker = Waker::from(probe.clone());
+
+        let w1 = l.try_write_owned().unwrap();
+
+        let mut wait = pin::pin!(l.wait_for_guard_drop());
+        assert_eq!(
+            wait.as_mut().poll(&mut Context::from_waker(&waker)),
+            Poll::Pending
+        );
+
+        drop(w1);
+
+        // we should have been woken exactly one time, when the lock was already released
+        assert_eq!(*probe.was_free.lock().unwrap(), vec!(true));
     }
 }

@@ -2,12 +2,16 @@ use std::collections::BinaryHeap;
 
 use crate::runtime::Prio;
 
-use super::{AsymQueueItem, PrioritySemaphorePermit, PushError};
+use super::{AsymQueueItem, PrioritySemaphorePermit};
 
 pub(super) struct AsymQueueInner<T> {
     seq_counter: u64,
     closed: bool,
     items: BinaryHeap<AsymQueueItem<T>>,
+}
+
+pub(super) enum InnerError {
+    Closed,
 }
 
 impl<T> AsymQueueInner<T> {
@@ -24,9 +28,9 @@ impl<T> AsymQueueInner<T> {
         prio: Prio,
         permit: PrioritySemaphorePermit<2>,
         item: T,
-    ) -> Result<(), PushError<T>> {
+    ) -> Result<(), InnerError> {
         if self.closed {
-            return Err(PushError::Closed(item));
+            return Err(InnerError::Closed);
         }
 
         let seq = self.seq_counter;
@@ -42,12 +46,9 @@ impl<T> AsymQueueInner<T> {
         Ok(())
     }
 
-    pub(super) fn emplace(
-        &mut self,
-        item: AsymQueueItem<T>,
-    ) -> Result<(), PushError<AsymQueueItem<T>>> {
+    pub(super) fn emplace(&mut self, item: AsymQueueItem<T>) -> Result<(), InnerError> {
         if self.closed {
-            return Err(PushError::Closed(item));
+            return Err(InnerError::Closed);
         }
 
         self.items.push(item);

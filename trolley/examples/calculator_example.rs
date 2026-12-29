@@ -1,3 +1,6 @@
+//! A minimal example of a type implementing a few different service calls
+//! FUTURE: improve docs
+
 use trolley::{NotificationHandler, Router, Spawnable, router::RouterCtx};
 
 use std::sync::Arc;
@@ -42,7 +45,7 @@ pub struct Battery {
 }
 
 #[derive(Debug)]
-pub struct CalculatorMeta {
+pub struct CalculatorParams {
     starting_charge: Option<u8>,
 }
 
@@ -58,16 +61,16 @@ pub enum CalculatorNotif {
 }
 
 impl Spawnable for Calculator {
+    type Params = CalculatorParams;
     type Event = ();
-    type Meta = CalculatorMeta;
     type ShutdownResult = Option<Battery>;
 
     #[expect(clippy::unused_async_trait_impl)]
-    async fn new(meta: Self::Meta, ctx: RouterCtx<Self>) -> Self {
+    async fn new(params: Self::Params, ctx: RouterCtx<Self>) -> Self {
         Self {
             _ctx: ctx,
             battery: Arc::new(RwLock::new(
-                meta.starting_charge.map(|charge| Battery { charge }),
+                params.starting_charge.map(|charge| Battery { charge }),
             )),
         }
     }
@@ -99,7 +102,7 @@ async fn main() {
         .init();
 
     let (handle, _events) = Calculator::spawn(
-        CalculatorMeta {
+        CalculatorParams {
             starting_charge: Some(4),
         },
         3,

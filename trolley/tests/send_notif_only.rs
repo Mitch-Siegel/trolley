@@ -11,19 +11,19 @@ struct OnlyNotifHandler {
     n_notifs: Arc<AtomicUsize>,
 }
 
-struct OnlyNotifHandlerMeta {
+struct OnlyNotifHandlerParams {
     n_notifs: Arc<AtomicUsize>,
 }
 
 impl Spawnable for OnlyNotifHandler {
-    type Event = ();
-    type Meta = OnlyNotifHandlerMeta;
+    type Params = OnlyNotifHandlerParams;
     type ShutdownResult = ();
+    type Event = ();
 
     #[expect(clippy::unused_async_trait_impl)]
-    async fn new(meta: Self::Meta, _ctx: RouterCtx<Self>) -> Self {
+    async fn new(params: Self::Params, _ctx: RouterCtx<Self>) -> Self {
         Self {
-            n_notifs: meta.n_notifs,
+            n_notifs: params.n_notifs,
         }
     }
 
@@ -36,7 +36,7 @@ async fn make_service_provider(
     OnlyNotifHandlerHandle,
     events::Receiver<<OnlyNotifHandler as Spawnable>::Event>,
 ) {
-    OnlyNotifHandler::spawn(OnlyNotifHandlerMeta { n_notifs }, 1, 1, 1, 1, None).await
+    OnlyNotifHandler::spawn(OnlyNotifHandlerParams { n_notifs }, 1, 1, 1, 1, None).await
 }
 
 impl NotificationHandler for OnlyNotifHandler {

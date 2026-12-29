@@ -11,21 +11,21 @@ struct OnlyInternalEventHandler {
     n_internal_events: Arc<AtomicUsize>,
 }
 
-struct OnlyInternalEventHandlerMeta {
+struct OnlyInternalEventHandlerParams {
     n_internal_events: Arc<AtomicUsize>,
 }
 
 impl Spawnable for OnlyInternalEventHandler {
+    type Params = OnlyInternalEventHandlerParams;
     type Event = ();
-    type Meta = OnlyInternalEventHandlerMeta;
     type ShutdownResult = ();
 
     #[expect(clippy::unused_async_trait_impl)]
-    async fn new(meta: Self::Meta, ctx: RouterCtx<Self>) -> Self {
+    async fn new(params: Self::Params, ctx: RouterCtx<Self>) -> Self {
         ctx.send_internal_event(234).unwrap();
 
         Self {
-            n_internal_events: meta.n_internal_events,
+            n_internal_events: params.n_internal_events,
         }
     }
 
@@ -40,7 +40,7 @@ async fn make_service_provider(
     events::Receiver<<OnlyInternalEventHandler as Spawnable>::Event>,
 ) {
     OnlyInternalEventHandler::spawn(
-        OnlyInternalEventHandlerMeta { n_internal_events },
+        OnlyInternalEventHandlerParams { n_internal_events },
         1,
         1,
         1,

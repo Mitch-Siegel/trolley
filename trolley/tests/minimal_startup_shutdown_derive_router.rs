@@ -3,15 +3,15 @@ use trolley::{Router, Service, ServiceMut, Spawnable, router::RouterCtx};
 #[derive(Router)]
 struct ServiceProvider {}
 
-struct ServiceProviderMeta {}
+struct ServiceProviderParams {}
 
 impl Spawnable for ServiceProvider {
+    type Params = ServiceProviderParams;
     type Event = ();
-    type Meta = ServiceProviderMeta;
     type ShutdownResult = ();
 
     #[expect(clippy::unused_async_trait_impl)]
-    async fn new(_meta: Self::Meta, _ctx: RouterCtx<Self>) -> Self {
+    async fn new(_params: Self::Params, _ctx: RouterCtx<Self>) -> Self {
         Self {}
     }
 
@@ -36,16 +36,17 @@ impl ServiceMut<DoStuff> for ServiceProvider {
 }
 
 #[tokio::test]
-async fn minimal_spawn_from_meta_shutdown_derive_router() {
+async fn minimal_spawn_from_params_shutdown_derive_router() {
     let (handle, _events) =
-        ServiceProvider::spawn_from_meta(ServiceProviderMeta {}, 1, 1, 1, 1, None).await;
+        ServiceProvider::spawn_from_params(ServiceProviderParams {}, 1, 1, 1, 1, None).await;
 
     handle.shutdown().await;
 }
 
 #[tokio::test]
 async fn minimal_spawn_shutdown_derive_router() {
-    let (handle, _events) = ServiceProvider::spawn(ServiceProviderMeta {}, 1, 1, 1, 1, None).await;
+    let (handle, _events) =
+        ServiceProvider::spawn(ServiceProviderParams {}, 1, 1, 1, 1, None).await;
 
     handle.shutdown().await;
 }
