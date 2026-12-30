@@ -212,9 +212,9 @@ where
         rsp_rx.await.unwrap()
     }
 
-    /// For some `Input` which `State` implements [ServiceMut] on, enqueue a call to that [ServiceMut] with the specified timeouts
+    /// For some `Input` which `State` implements [`ServiceMut`] on, enqueue a call to that [`ServiceMut`] with the specified timeouts
     ///
-    /// * `input` - Type for which `State` implements [ServiceMut]
+    /// * `input` - Type for which `State` implements [`ServiceMut`]
     /// * `queue_timeout` - How long the call may wait before being dequeued (None = forever)
     /// * `state_timeout` - How long after dequeue (or initial call if `queue_timeout` is None) to wait to acquire the lock write guard on `State`
     /// * `execute_timeout` - How long after lock guard acquisition (or `queue_timeout` if `state_timeout` is None, otherwise initial call if both are `None`) to wait for the call to complete after it starts executing

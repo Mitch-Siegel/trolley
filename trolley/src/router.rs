@@ -98,19 +98,19 @@ pub trait Router: Spawnable {
     /// (handling notifications and internal events if appplicable too)
     /// This runtime runs indefinitely until shut down manually by calling `Handle<Self>::shutdown()`
     ///
-    /// * `params` - Arguments passed directly to [Spawnable::new] to construct the backing state object
+    /// * `params` - Arguments passed directly to [`Spawnable::new`] to construct the backing state object
     /// * `max_concurrent_readers` - (up to) How many Const operations can be handled at once
     /// * `event_channel_depth` - Depth of the queue for events sent from the Router to the event Receiver
     /// * `call_queue_depth` - How many calls can be queued at once, from [`Handle::call()`]
     /// * `priority_queue_depth` - How many notifications can be queued at once, from [`Handle::notify()`]
     /// * `internal_loopback_queue_depth` - How many additional internally-retransmitted notifications/internal events (if applicable) may be sent from within the router's handler functions, to itself
     ///     This limit is additive on top of `priority_queue_depth`, which is used by the outside world when notifying the Router. `None` means unlimited. This additional limit holds for the entire
-    ///     lifetime of the router, including any sends conducted from within [Spawnable::new]
+    ///     lifetime of the router, including any sends conducted from within [`Spawnable::new`]
     ///
     /// # Panics
     /// - If `event_channel_depth` is 0
     /// - If called outside a tokio runtime
-    /// - If [Spawnable::new] panics
+    /// - If [`Spawnable::new`] panics
     /// - If any of `max_concurrent_readers`, `event_channel_depth`, `call_queue_depth`, or `priority_queue_depth` == 0
     #[expect(
         async_fn_in_trait,
