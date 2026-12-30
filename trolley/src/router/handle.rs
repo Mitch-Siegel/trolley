@@ -97,6 +97,7 @@ impl<T> fmt::Display for NotifyError<T> {
 impl<T> error::Error for NotifyError<T> {}
 
 /// Returned from [`Handle::try_notify`]
+#[derive(PartialEq, Eq)]
 pub enum TryNotifyError<T> {
     /// Router was shut down
     RouterShutdown(T),

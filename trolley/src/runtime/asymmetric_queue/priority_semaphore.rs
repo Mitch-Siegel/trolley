@@ -92,7 +92,6 @@ fn route_release<const N: usize>(state: &mut PrioSemState<N>, pool_prio: usize) 
 
 impl<const N: usize> Drop for PrioritySemaphorePermit<N> {
     fn drop(&mut self) {
-        // TODO: handle poisoning? Shouldn't be possible to be poisoned as long as the prio mutex code never panics
         let maybe_wake_prio = {
             let mut state = self
                 .inner
