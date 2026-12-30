@@ -34,7 +34,26 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --workspace --all-features --locked
+      # `ui` trybuild tests get their own job to pin a specific rustc version
+      - run: cargo test --workspace --locked -- --skip ui --exact
+
+  test-all-features:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # `ui` trybuild tests get their own job to pin a specific rustc version
+      - run: cargo test --workspace --all-features --locked -- --skip ui --exact
+
+  ui-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # pinned so trybuild can have consistency with expected .stderr files
+      - uses: dtolnay/rust-toolchain@1.100.0
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test -p trolley --test ui --all-features --locked
 
   clippy:
     runs-on: ubuntu-latest
