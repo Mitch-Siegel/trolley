@@ -24,7 +24,6 @@ pub(crate) mod util {
         fn from(value: syn::Generics) -> Self {
             let (impl_generics, ty_generics, maybe_where_clause) = value.split_for_impl();
             Self {
-                _generic_params: value.params.iter().map(ToTokens::to_token_stream).collect(),
                 impl_generics: impl_generics.to_token_stream(),
                 ty_generics: ty_generics.to_token_stream(),
                 maybe_where_clause: maybe_where_clause.map(ToTokens::to_token_stream),
@@ -33,7 +32,6 @@ pub(crate) mod util {
     }
 
     pub(crate) struct GenericsTokenStreams {
-        pub _generic_params: Vec<TokenStream>,
         pub impl_generics: TokenStream,
         pub ty_generics: TokenStream,
         pub maybe_where_clause: Option<TokenStream>,
@@ -198,11 +196,11 @@ pub(crate) mod util {
 ///
 #[proc_macro_attribute]
 pub fn interface(attribute_args: TokenStream, item: TokenStream) -> TokenStream {
-    interface::interface(&attribute_args.into(), item.into(), true).into()
+    interface::interface(&attribute_args.into(), item.into()).into()
 }
 
 /// Procedural macro derivation for the `trolley::Router` trait
-#[proc_macro_derive(Router, attributes(router_events, params))]
+#[proc_macro_derive(Router)]
 pub fn router(item: TokenStream) -> TokenStream {
     router::router(item.into()).into()
 }

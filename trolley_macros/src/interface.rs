@@ -20,7 +20,6 @@ fn generate_method(
     } = info;
 
     let util::GenericsTokenStreams {
-        _generic_params: _,
         ty_generics,
         impl_generics,
         maybe_where_clause,
@@ -86,7 +85,7 @@ fn generate_method(
 }
 
 // FUTURE: ensure this attriute only attached to one implementation for struct
-pub(crate) fn interface(attr: &TokenStream, item: TokenStream, _allow_async: bool) -> TokenStream {
+pub(crate) fn interface(attr: &TokenStream, item: TokenStream) -> TokenStream {
     if !attr.is_empty() {
         return quote_spanned!(attr.span() => compile_error!("service attribute does not take any arguments"));
     }
@@ -98,12 +97,8 @@ pub(crate) fn interface(attr: &TokenStream, item: TokenStream, _allow_async: boo
 
     // ensure inherent impl, not trait
     if let Some((path, _for)) = &implementation.trait_ {
-        let mut pretty_path = format!("{}", quote! {#path});
-
-        pretty_path.retain(|c| !c.is_whitespace());
         let error = format!(
             "service attribute may only be placed on inherent impl (found trait {})",
-            // FIXME: this doesn't preserve source text, but path.source_text() doesn't give expected output (e.g. 'std::fmt::Debug' just gives 'std')
             quote! {#path}
         );
         return quote_spanned!(implementation.span()=> const _: () = {compile_error!(#error);};);
@@ -167,7 +162,6 @@ pub(crate) fn interface(attr: &TokenStream, item: TokenStream, _allow_async: boo
     let mut impl_quotes: Vec<TokenStream> = Vec::new();
 
     let mut handle_methods: Vec<TokenStream> = Vec::new();
-    // let mut registry: Vec<TokenStream> = Vec::new();
 
     // generate for each method:
     // - quoted callers with same signature as the original method
@@ -180,7 +174,6 @@ pub(crate) fn interface(attr: &TokenStream, item: TokenStream, _allow_async: boo
             handle_method,
         } = generate_method(self_ty, &generics, info);
 
-        // registry.push(registry_method);
         impl_quotes.push(call_params_struct);
         impl_quotes.push(service_impl);
         handle_methods.push(handle_method);
@@ -188,7 +181,6 @@ pub(crate) fn interface(attr: &TokenStream, item: TokenStream, _allow_async: boo
 
     // emit:
     // - the original implementation
-    // - registry macro that emits the callers for router handle to implement
     // - implementations of the service traits for every method on the type
 
     let handle_name = if let syn::Type::Path(tp) = &*implementation.self_ty {

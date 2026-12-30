@@ -37,7 +37,6 @@ pub(crate) fn router(item: TokenStream) -> TokenStream {
     );
 
     let util::GenericsTokenStreams {
-        _generic_params: _,
         impl_generics,
         ty_generics,
         maybe_where_clause,
@@ -60,7 +59,6 @@ fn generate_handle(
     handle_type_name: &proc_macro2::Ident,
 ) -> proc_macro2::TokenStream {
     let util::GenericsTokenStreams {
-        _generic_params: _,
         impl_generics,
         ty_generics,
         maybe_where_clause,
