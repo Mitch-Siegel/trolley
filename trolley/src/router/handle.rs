@@ -2,7 +2,7 @@
 //! Typically wrapped by a proc-macro generated outer handle type specific to the router type
 
 use std::{
-    fmt, marker,
+    error, fmt, marker,
     sync::{Arc, Weak},
 };
 
@@ -73,20 +73,56 @@ where
 }
 
 /// Returned from [`Handle::notify`]
-#[derive(Debug)]
 pub enum NotifyError<T> {
     /// Router was shut down
     RouterShutdown(T),
 }
 
+impl<T> fmt::Debug for NotifyError<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::RouterShutdown(_) => write!(f, "RouterShutdown(...)"),
+        }
+    }
+}
+
+impl<T> fmt::Display for NotifyError<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::RouterShutdown(_) => write!(f, "router was shut down"),
+        }
+    }
+}
+
+impl<T> error::Error for NotifyError<T> {}
+
 /// Returned from [`Handle::try_notify`]
-#[derive(Debug)]
 pub enum TryNotifyError<T> {
     /// Router was shut down
     RouterShutdown(T),
     /// Notification queue full
     Full(T),
 }
+
+impl<T> fmt::Debug for TryNotifyError<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::RouterShutdown(_) => write!(f, "RouterShutdown(...)"),
+            Self::Full(_) => write!(f, "Full(...)"),
+        }
+    }
+}
+
+impl<T> fmt::Display for TryNotifyError<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::RouterShutdown(_) => write!(f, "router was shut down"),
+            Self::Full(_) => write!(f, "notification channel full"),
+        }
+    }
+}
+
+impl<T> error::Error for TryNotifyError<T> {}
 
 type Duration = time::Duration;
 

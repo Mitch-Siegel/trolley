@@ -40,3 +40,5 @@ impl fmt::Display for Timeout {
         }
     }
 }
+
+impl error::Error for Timeout {}

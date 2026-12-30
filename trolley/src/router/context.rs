@@ -1,3 +1,5 @@
+use std::{error, fmt};
+
 use crate::{
     Router, events,
     events::{SendEventError, TrySendEventError},
@@ -49,7 +51,6 @@ where
     /// `TrySendEventError::Closed` - The event receiver was dropped by user code
     /// `TrySendEventError::Full` - No capacity was available
     #[tracing::instrument(level = "trace", skip(self, event))]
-    // FUTURE: unify rustdoc verbiage around capacity/spots/etc..., names of error types ::Closed vs ::RouterShutdown
     pub fn try_send_event(
         &self,
         event: State::Event,
@@ -58,11 +59,33 @@ where
     }
 }
 
-#[derive(Debug)]
-pub enum NotifyError<T> {
-    Closed(T),
+/// Error returned when trying to send a notification from [`RouterCtx::notify()`]
+pub enum InternalNotifyError<T> {
+    /// The router was shut down
+    RouterShutdown(T),
+    /// The notification queue is full
     Full(T),
 }
+
+impl<T> fmt::Debug for InternalNotifyError<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::RouterShutdown(_) => write!(f, "RouterShutdown(...)"),
+            Self::Full(_) => write!(f, "Full(...)"),
+        }
+    }
+}
+
+impl<T> fmt::Display for InternalNotifyError<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::RouterShutdown(_) => write!(f, "router was shut down"),
+            Self::Full(_) => write!(f, "no capacity to send notification"),
+        }
+    }
+}
+
+impl<T> error::Error for InternalNotifyError<T> {}
 
 impl<State> RouterCtx<State>
 where
@@ -72,26 +95,48 @@ where
     /// This function is not async to prevent any possibility of deadlocking on internal sends.
     ///
     /// # Errors
-    /// `NotifyError::Closed` - The router was shut down
-    /// `NotifyError::Full` - No capacity was available
-    pub fn notify(&self, notif: State::Notif) -> Result<(), NotifyError<State::Notif>> {
+    /// `InternalNotifyError::RouterShutdown` - The router was shut down
+    /// `InternalNotifyError::Full` - No capacity was available
+    pub fn notify(&self, notif: State::Notif) -> Result<(), InternalNotifyError<State::Notif>> {
         // allow to go overcap
         match self.q.try_reserve_with_overcap(Prio::Preempt) {
             Ok(push_guard) => {
                 push_guard.push(QueuedAction::new_notif(notif, None, None, None));
                 Ok(())
             }
-            Err(TryReserveError::Closed) => Err(NotifyError::Closed(notif)),
-            Err(TryReserveError::Full) => Err(NotifyError::Full(notif)),
+            Err(TryReserveError::Closed) => Err(InternalNotifyError::RouterShutdown(notif)),
+            Err(TryReserveError::Full) => Err(InternalNotifyError::Full(notif)),
         }
     }
 }
 
-#[derive(Debug)]
+/// Error returned when trying to send an internal event from [`RouterCtx::send_internal_event()`]
 pub enum SendInternalEventError<T> {
-    Closed(T),
+    /// The router was shut down
+    RouterShutdown(T),
+    /// The internal event queue is full
     Full(T),
 }
+
+impl<T> fmt::Debug for SendInternalEventError<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::RouterShutdown(_) => write!(f, "RouterShutdown(...)"),
+            Self::Full(_) => write!(f, "Full(...)"),
+        }
+    }
+}
+
+impl<T> fmt::Display for SendInternalEventError<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::RouterShutdown(_) => write!(f, "router was shut down"),
+            Self::Full(_) => write!(f, "no capacity to send internal event"),
+        }
+    }
+}
+
+impl<T> error::Error for SendInternalEventError<T> {}
 
 impl<State> RouterCtx<State>
 where
@@ -101,7 +146,7 @@ where
     /// This function is not async to prevent any possibility of deadlocking on internal sends.
     ///
     /// # Errors
-    /// `SendInternalEventError::Closed` - The router was shut down
+    /// `SendInternalEventError::RouterShutdown` - The router was shut down
     /// `SendInternalEventError::Full` - No capacity was available
     pub fn send_internal_event(
         &self,
@@ -118,7 +163,9 @@ where
                 ));
                 Ok(())
             }
-            Err(TryReserveError::Closed) => Err(SendInternalEventError::Closed(internal_event)),
+            Err(TryReserveError::Closed) => {
+                Err(SendInternalEventError::RouterShutdown(internal_event))
+            }
             Err(TryReserveError::Full) => Err(SendInternalEventError::Full(internal_event)),
         }
     }

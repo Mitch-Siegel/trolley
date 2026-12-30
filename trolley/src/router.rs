@@ -15,7 +15,7 @@ pub(crate) mod context;
 pub mod error;
 pub mod handle;
 
-pub use context::RouterCtx;
+pub use context::{InternalNotifyError, RouterCtx, SendInternalEventError};
 pub use error::CallError;
 pub use handle::Handle;
 

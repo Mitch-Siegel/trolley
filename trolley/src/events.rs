@@ -1,11 +1,22 @@
 //! The events module describes the types passed out of spawning a router, so that the outside world can receive events from it
 //! FUTURE: improve docs
 
-use std::{any, fmt, sync::Weak};
+use std::{
+    any::{self, Any},
+    error, fmt,
+    sync::Weak,
+};
 
 use tokio::{
-    sync::mpsc::{self, error::TrySendError},
-    task::JoinHandle,
+    select,
+    sync::{
+        mpsc::{
+            self,
+            error::{TryRecvError, TrySendError},
+        },
+        watch,
+    },
+    task,
 };
 
 pub(crate) struct Sender<E> {
@@ -18,6 +29,24 @@ pub enum SendEventError<E> {
     Closed(E),
 }
 
+impl<E> fmt::Debug for SendEventError<E> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Closed(_) => write!(f, "Closed(...)"),
+        }
+    }
+}
+
+impl<E> fmt::Display for SendEventError<E> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Closed(_) => write!(f, "the event receiver was closed"),
+        }
+    }
+}
+
+impl<E> error::Error for SendEventError<E> {}
+
 /// Describes an error in trying to immediately send an event from within the router to the outside world
 pub enum TrySendEventError<E> {
     /// The event channel is full
@@ -25,6 +54,26 @@ pub enum TrySendEventError<E> {
     /// The event receiver was dropped, so no events can be received
     Closed(E),
 }
+
+impl<E> fmt::Debug for TrySendEventError<E> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Full(_) => write!(f, "Full(...)"),
+            Self::Closed(_) => write!(f, "Closed(...)"),
+        }
+    }
+}
+
+impl<E> fmt::Display for TrySendEventError<E> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Full(_) => write!(f, "event channel full"),
+            Self::Closed(_) => write!(f, "event channel closed"),
+        }
+    }
+}
+
+impl<E> error::Error for TrySendEventError<E> {}
 
 impl<E> Sender<E> {
     #[must_use]
@@ -76,6 +125,72 @@ pub struct Receiver<E> {
     router_alive: Weak<()>,
 }
 
+/// Error returned when trying to receive an event from a [`Receiver`] fails
+#[derive(Debug)]
+pub enum TryRecvEventError {
+    /// No event available to receive
+    Empty,
+    /// All event senders were dropped (including when the router shuts down)
+    Closed,
+}
+
+impl fmt::Display for TryRecvEventError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Empty => write!(f, "event channel empty"),
+            Self::Closed => write!(f, "all event senders dropped (or router shut down)"),
+        }
+    }
+}
+
+impl error::Error for TryRecvEventError {}
+
+/// A join handle for a task responsible for dequeing events from a router and calling a handler function on them.
+pub struct EventHandlerJoinHandle<T> {
+    inner: task::JoinHandle<T>,
+    stop_tx: watch::Sender<()>,
+}
+
+/// Error returned from [`EventHandlerJoinHandle::stop()`]
+#[derive(Debug)]
+pub enum EventHandlerJoinError {
+    /// The handler loop was cancelled
+    Cancelled,
+    /// The handler loop panicked
+    Panic(Box<dyn Any + Send + 'static>),
+}
+
+impl fmt::Display for EventHandlerJoinError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Cancelled => write!(f, "event handler loop was cancelled"),
+            Self::Panic(_) => write!(f, "event handler loop panicked"),
+        }
+    }
+}
+
+impl error::Error for EventHandlerJoinError {}
+
+impl<T> EventHandlerJoinHandle<T> {
+    /// Stop running the event handler loop, returning the original event receiver
+    ///
+    /// # Errors
+    /// [`EventHandlerJoinError::Cancelled`] - When the event handler loop is cancelled instead of stopping gracefully
+    /// [`EventHandlerJoinError::Panic`] - When the event handler loop panics (or has panicked previously) instead of stopping gracefully
+    pub async fn stop(self) -> Result<T, EventHandlerJoinError> {
+        self.stop_tx
+            .send(())
+            .map_err(|watch::error::SendError(())| unreachable!())?;
+        self.inner.await.map_err(|e| {
+            if e.is_cancelled() {
+                EventHandlerJoinError::Cancelled
+            } else {
+                EventHandlerJoinError::Panic(e.into_panic())
+            }
+        })
+    }
+}
+
 impl<E> Receiver<E>
 where
     E: Send + 'static,
@@ -93,14 +208,31 @@ where
         mut self,
         hdlr: impl Fn(E, HdlrCtx) -> F + Send + Sync + 'static,
         hdlr_ctx: HdlrCtx,
-    ) -> JoinHandle<()>
+    ) -> EventHandlerJoinHandle<Self>
     where
         HdlrCtx: Clone + Send + 'static,
         F: Future<Output = ()> + Send + 'static,
     {
-        tokio::spawn(async move {
-            while let Some(event) = self.event_rx.recv().await {
-                hdlr(event, hdlr_ctx.clone()).await;
+        let (stop_tx, mut stop_rx) = watch::channel(());
+
+        let tokio_join = tokio::spawn(async move {
+            loop {
+                select! {
+                    maybe_event = self.event_rx.recv() => {
+                        if let Some(event) = maybe_event {
+                            hdlr(event, hdlr_ctx.clone()).await;
+
+                        } else {
+                            break
+                        }
+                    },
+                    stop_change = stop_rx.changed() => {
+                        match stop_change {
+                            Err(_) => (),
+                            Ok(()) => return self
+                        }
+                    },
+                }
             }
 
             if self.router_alive.upgrade().is_some() {
@@ -109,7 +241,14 @@ where
                     any::type_name::<E>()
                 );
             }
-        })
+
+            self
+        });
+
+        EventHandlerJoinHandle {
+            inner: tokio_join,
+            stop_tx,
+        }
     }
 
     /// Receives the next event for this receiver. Returns `None` if the sender has been closed and there are no more events in the channel.
@@ -120,9 +259,12 @@ where
     /// Try to receive an event without blocking
     ///
     /// # Errors
-    /// Returns an error if no events are available, or if the channel is closed
-    pub fn try_recv(&mut self) -> Result<E, mpsc::error::TryRecvError> {
-        self.event_rx.try_recv()
+    /// Returns an error if no events are available, or if the router shut down/all senders have been dropped
+    pub fn try_recv(&mut self) -> Result<E, TryRecvEventError> {
+        self.event_rx.try_recv().map_err(|e| match e {
+            TryRecvError::Empty => TryRecvEventError::Empty,
+            TryRecvError::Disconnected => TryRecvEventError::Closed,
+        })
     }
 }
 
