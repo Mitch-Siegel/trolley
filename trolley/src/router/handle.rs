@@ -223,7 +223,7 @@ where
     /// # Errors
     /// `CallError::Timeout` - if the call times out
     /// `CallError::RouterShutdown` - if the router is shut down before the call can be executed
-    #[instrument(level = "trace")]
+    #[instrument(level = "trace", skip(input))]
     pub async fn call_mut<Input>(
         &self,
         input: Input,
@@ -233,7 +233,7 @@ where
     ) -> Result<<State as ServiceMut<Input>>::Output, CallError>
     where
         State: ServiceMut<Input>,
-        Input: fmt::Debug + Send + 'static,
+        Input: Send + 'static,
         <State as ServiceMut<Input>>::Output: Send,
     {
         let (qt, st, et) = calc_timeouts(queue_timeout, state_timeout, execute_timeout);
